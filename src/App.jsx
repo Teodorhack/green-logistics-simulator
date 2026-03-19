@@ -1,741 +1,625 @@
-import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useState, useEffect, useMemo, useCallback } from "react";
+
+/* ═══════════════════════════════════════════════════════════════
+   PHYSICS ENGINE — Real calculations, everything interconnected
+   ═══════════════════════════════════════════════════════════════ */
+const TERRAIN_DATA = [
+  { name: "Câmpie", speedFactor: 1.0, fuelFactor: 1.0, riskFactor: 1.0, visibility: "bună" },
+  { name: "Deal/Colină", speedFactor: 0.8, fuelFactor: 1.25, riskFactor: 1.1, visibility: "moderată" },
+  { name: "Munte", speedFactor: 0.55, fuelFactor: 1.6, riskFactor: 1.3, visibility: "redusă" },
+  { name: "Pădure Densă", speedFactor: 0.6, fuelFactor: 1.3, riskFactor: 1.4, visibility: "foarte redusă" },
+  { name: "Urban", speedFactor: 0.5, fuelFactor: 1.15, riskFactor: 1.2, visibility: "variabilă" },
+  { name: "Deșert", speedFactor: 0.75, fuelFactor: 1.35, riskFactor: 1.15, visibility: "excelentă" },
+];
+
+const WEATHER_DATA = [
+  { name: "Senin", speedFactor: 1.0, fuelFactor: 1.0, accidentRisk: 0.02, airOps: true, solarEff: 1.0 },
+  { name: "Înnorat", speedFactor: 0.95, fuelFactor: 1.02, accidentRisk: 0.03, airOps: true, solarEff: 0.6 },
+  { name: "Ploaie Ușoară", speedFactor: 0.85, fuelFactor: 1.08, accidentRisk: 0.06, airOps: true, solarEff: 0.35 },
+  { name: "Ploaie Torențială", speedFactor: 0.6, fuelFactor: 1.2, accidentRisk: 0.12, airOps: false, solarEff: 0.15 },
+  { name: "Ninsoare", speedFactor: 0.5, fuelFactor: 1.35, accidentRisk: 0.15, airOps: false, solarEff: 0.2 },
+  { name: "Furtună", speedFactor: 0.35, fuelFactor: 1.5, accidentRisk: 0.25, airOps: false, solarEff: 0.05 },
+  { name: "Ceață Densă", speedFactor: 0.4, fuelFactor: 1.1, accidentRisk: 0.18, airOps: false, solarEff: 0.3 },
+];
+
+const DEFCON = [
+  { name: "DEFCON 5 — Pace", color: "#22c55e", escort: false, convoyMin: 1, speedLimit: 1.0, airPatrol: false, riskMult: 1.0 },
+  { name: "DEFCON 4 — Alertă", color: "#84cc16", escort: false, convoyMin: 2, speedLimit: 0.95, airPatrol: false, riskMult: 1.2 },
+  { name: "DEFCON 3 — Pregătire", color: "#f59e0b", escort: true, convoyMin: 3, speedLimit: 0.85, airPatrol: true, riskMult: 1.6 },
+  { name: "DEFCON 2 — Război", color: "#f97316", escort: true, convoyMin: 5, speedLimit: 0.7, airPatrol: true, riskMult: 2.5 },
+  { name: "DEFCON 1 — Iminent", color: "#ef4444", escort: true, convoyMin: 8, speedLimit: 0.5, airPatrol: true, riskMult: 4.0 },
+];
+
+const VEHICLE_DB = {
+  tren_marfa: { name: "Tren Marfă", fuelPer100km: 0, co2PerKm: 0.022, speedMax: 80, capacityTons: 800, costPerKm: 0.15, isElectric: true, emoji: "🚆" },
+  camion_diesel: { name: "Camion Diesel", fuelPer100km: 32, co2PerKm: 0.85, speedMax: 90, capacityTons: 25, costPerKm: 1.2, isElectric: false, emoji: "🚛" },
+  camion_hibrid: { name: "Camion Hibrid Euro 6", fuelPer100km: 18, co2PerKm: 0.48, speedMax: 85, capacityTons: 22, costPerKm: 0.95, isElectric: false, emoji: "🚛" },
+  camion_electric: { name: "Camion Electric", fuelPer100km: 0, co2PerKm: 0, speedMax: 80, capacityTons: 18, costPerKm: 0.55, isElectric: true, rangeKm: 350, emoji: "⚡" },
+  van_electric: { name: "Van Electric", fuelPer100km: 0, co2PerKm: 0, speedMax: 90, capacityTons: 3.5, costPerKm: 0.35, isElectric: true, rangeKm: 250, emoji: "🔋" },
+  cargo_bike: { name: "Cargo Bike Electric", fuelPer100km: 0, co2PerKm: 0, speedMax: 25, capacityTons: 0.15, costPerKm: 0.08, isElectric: true, rangeKm: 60, emoji: "🚲" },
+  blindat: { name: "Vehicul Blindat", fuelPer100km: 55, co2PerKm: 1.45, speedMax: 65, capacityTons: 8, costPerKm: 2.8, isElectric: false, emoji: "🛡️" },
+  transport_aerian: { name: "C-130 Hercules", fuelPer100km: 1800, co2PerKm: 12.5, speedMax: 540, capacityTons: 20, costPerKm: 28, isElectric: false, emoji: "✈️" },
+  elicopter: { name: "Elicopter Transport", fuelPer100km: 450, co2PerKm: 5.8, speedMax: 260, capacityTons: 4, costPerKm: 18, isElectric: false, emoji: "🚁" },
+};
+
+function computeRoute(route, vars, defconData, weatherData, terrainData) {
+  const veh = VEHICLE_DB[route.vehicleGreen] || VEHICLE_DB.camion_hibrid;
+  const vehTrad = VEHICLE_DB[route.vehicleTrad] || VEHICLE_DB.camion_diesel;
+  const dist = route.baseDistance;
+  const terrain = terrainData[vars.terrain];
+  const weather = weatherData[vars.weather];
+  const defcon = defconData[vars.threatLevel];
+
+  const effectiveSpeedGreen = Math.min(veh.speedMax, vars.speed) * terrain.speedFactor * weather.speedFactor * defcon.speedLimit;
+  const effectiveSpeedTrad = Math.min(vehTrad.speedMax, vars.speed) * terrain.speedFactor * weather.speedFactor * defcon.speedLimit;
+
+  const timeGreen = dist / Math.max(effectiveSpeedGreen, 5);
+  const timeTrad = dist / Math.max(effectiveSpeedTrad, 5);
+
+  const fuelGreen = veh.isElectric ? 0 : (veh.fuelPer100km / 100) * dist * terrain.fuelFactor * weather.fuelFactor * (1 + vars.loadTons / veh.capacityTons * 0.3);
+  const fuelTrad = (vehTrad.fuelPer100km / 100) * dist * terrain.fuelFactor * weather.fuelFactor * (1 + vars.loadTons / vehTrad.capacityTons * 0.3);
+
+  const co2Green = veh.isElectric ? dist * 0.005 * vars.gridCarbonIntensity : veh.co2PerKm * dist * terrain.fuelFactor * weather.fuelFactor;
+  const co2Trad = vehTrad.co2PerKm * dist * terrain.fuelFactor * weather.fuelFactor;
+
+  const costGreen = veh.costPerKm * dist * (1 + defcon.riskMult * 0.05);
+  const costTrad = vehTrad.costPerKm * dist * (1 + defcon.riskMult * 0.05);
+
+  const reliability = Math.max(10, route.baseReliability - vars.weather * 4 - vars.threatLevel * 6 - vars.terrain * 2);
+  const accidentProb = Math.min(0.95, weather.accidentRisk * defcon.riskMult * terrain.riskFactor);
+
+  const needsCharging = veh.isElectric && veh.rangeKm && dist > veh.rangeKm;
+
+  return {
+    ...route, dist, timeGreen: +timeGreen.toFixed(2), timeTrad: +timeTrad.toFixed(2),
+    fuelGreen: +fuelGreen.toFixed(1), fuelTrad: +fuelTrad.toFixed(1),
+    co2Green: +co2Green.toFixed(1), co2Trad: +co2Trad.toFixed(1),
+    costGreen: +costGreen.toFixed(0), costTrad: +costTrad.toFixed(0),
+    reliability, accidentProb: +(accidentProb * 100).toFixed(1),
+    effectiveSpeedGreen: +effectiveSpeedGreen.toFixed(0), effectiveSpeedTrad: +effectiveSpeedTrad.toFixed(0),
+    vehicleGreenData: veh, vehicleTradData: vehTrad, needsCharging,
+    escortRequired: defcon.escort && route.riskZone,
+  };
+}
 
 /* ═══════════════════════════════════════════
-   MILITARY CAMO SVG PATTERN
+   ROUTE DEFINITIONS (raw, pre-calculation)
    ═══════════════════════════════════════════ */
-const CamoPattern = () => (
+const MILITARY_ROUTES_RAW = [
+  { id: "r1", from: "depot", to: "railhub", label: "Feroviar Strategic", vehicleGreen: "tren_marfa", vehicleTrad: "camion_diesel", baseDistance: 320, baseReliability: 95, riskZone: false, mode: "rail" },
+  { id: "r2", from: "depot", to: "airfield", label: "Acces Aerodrom", vehicleGreen: "camion_hibrid", vehicleTrad: "camion_diesel", baseDistance: 18, baseReliability: 98, riskZone: false, mode: "road" },
+  { id: "r3", from: "railhub", to: "logbase", label: "Convoi Hibrid", vehicleGreen: "camion_hibrid", vehicleTrad: "camion_diesel", baseDistance: 85, baseReliability: 88, riskZone: false, mode: "truck" },
+  { id: "r4", from: "airfield", to: "forward", label: "Punte Aeriană", vehicleGreen: "transport_aerian", vehicleTrad: "transport_aerian", baseDistance: 380, baseReliability: 85, riskZone: true, mode: "air" },
+  { id: "r5", from: "logbase", to: "mobile_depot", label: "Convoi Protejat", vehicleGreen: "camion_hibrid", vehicleTrad: "camion_diesel", baseDistance: 65, baseReliability: 80, riskZone: true, mode: "truck" },
+  { id: "r6", from: "mobile_depot", to: "fob_alpha", label: "Distribuție Alpha", vehicleGreen: "camion_hibrid", vehicleTrad: "blindat", baseDistance: 40, baseReliability: 68, riskZone: true, mode: "tactical" },
+  { id: "r7", from: "mobile_depot", to: "fob_bravo", label: "Distribuție Bravo", vehicleGreen: "camion_hibrid", vehicleTrad: "blindat", baseDistance: 55, baseReliability: 62, riskZone: true, mode: "tactical" },
+  { id: "r8", from: "fob_alpha", to: "forward", label: "Last Mile Alpha", vehicleGreen: "blindat", vehicleTrad: "blindat", baseDistance: 22, baseReliability: 55, riskZone: true, mode: "combat" },
+  { id: "r9", from: "fob_bravo", to: "forward", label: "Last Mile Bravo", vehicleGreen: "blindat", vehicleTrad: "blindat", baseDistance: 28, baseReliability: 50, riskZone: true, mode: "combat" },
+];
+
+const CIVILIAN_ROUTES_RAW = [
+  { id: "c1", from: "factory", to: "solar_field", label: "Fabrică → Câmp Solar", vehicleGreen: "camion_electric", vehicleTrad: "camion_diesel", baseDistance: 12, baseReliability: 99, riskZone: false, mode: "ev" },
+  { id: "c2", from: "solar_field", to: "warehouse", label: "Solar → Depozit Central", vehicleGreen: "camion_electric", vehicleTrad: "camion_diesel", baseDistance: 95, baseReliability: 97, riskZone: false, mode: "ev" },
+  { id: "c3", from: "factory", to: "warehouse", label: "Fabrică → Depozit Direct", vehicleGreen: "camion_electric", vehicleTrad: "camion_diesel", baseDistance: 110, baseReliability: 96, riskZone: false, mode: "ev" },
+  { id: "c4", from: "warehouse", to: "sort_center", label: "Sortare AI", vehicleGreen: "van_electric", vehicleTrad: "camion_diesel", baseDistance: 25, baseReliability: 98, riskZone: false, mode: "ev_van" },
+  { id: "c5", from: "sort_center", to: "charge_hub_nord", label: "Reîncărcare Nord", vehicleGreen: "van_electric", vehicleTrad: "camion_diesel", baseDistance: 30, baseReliability: 97, riskZone: false, mode: "ev_van" },
+  { id: "c6", from: "sort_center", to: "charge_hub_sud", label: "Reîncărcare Sud", vehicleGreen: "van_electric", vehicleTrad: "camion_diesel", baseDistance: 35, baseReliability: 97, riskZone: false, mode: "ev_van" },
+  { id: "c7", from: "charge_hub_nord", to: "locker_nord", label: "Last Mile Lockere N", vehicleGreen: "cargo_bike", vehicleTrad: "van_electric", baseDistance: 8, baseReliability: 99, riskZone: false, mode: "bike" },
+  { id: "c8", from: "charge_hub_sud", to: "locker_sud", label: "Last Mile Lockere S", vehicleGreen: "cargo_bike", vehicleTrad: "van_electric", baseDistance: 10, baseReliability: 99, riskZone: false, mode: "bike" },
+  { id: "c9", from: "charge_hub_nord", to: "retailer", label: "Livrare Retailer", vehicleGreen: "camion_electric", vehicleTrad: "camion_diesel", baseDistance: 18, baseReliability: 98, riskZone: false, mode: "ev" },
+  { id: "c10", from: "charge_hub_sud", to: "micro_depot", label: "Micro-Depozit Urban", vehicleGreen: "van_electric", vehicleTrad: "camion_diesel", baseDistance: 14, baseReliability: 99, riskZone: false, mode: "ev_van" },
+];
+
+const MIL_NODES = [
+  { id: "depot", label: "Depozit Strategic NATO", x: 50, y: 200, icon: "⭐", status: "operational", personnel: 340, fuel_tons: 850 },
+  { id: "railhub", label: "Nod Feroviar", x: 200, y: 100, icon: "🚆", status: "operational", throughput_day: 1200 },
+  { id: "airfield", label: "Aerodrom Militar", x: 180, y: 330, icon: "✈️", status: "standby", aircraft: 6 },
+  { id: "logbase", label: "Baza Logistică Avansată", x: 400, y: 160, icon: "📦", status: "operational", capacity_tons: 3000, personnel: 180 },
+  { id: "mobile_depot", label: "Depozit Mobil Container", x: 570, y: 220, icon: "🏗️", status: "operational", containers: 16 },
+  { id: "fob_alpha", label: "FOB Alpha", x: 710, y: 100, icon: "🔺", status: "alert", personnel: 55, threat: "medium" },
+  { id: "fob_bravo", label: "FOB Bravo", x: 720, y: 320, icon: "🔺", status: "engaged", personnel: 70, threat: "high" },
+  { id: "forward", label: "Punct Comandă Avansat", x: 870, y: 200, icon: "⚔️", status: "combat", personnel: 35, threat: "critical" },
+];
+
+const CIV_NODES = [
+  { id: "factory", label: "Fabrică Producție", x: 50, y: 230, icon: "🏭", production_units: 2400, solar_kw: 600 },
+  { id: "solar_field", label: "Câmp Solar Reîncărcare", x: 180, y: 110, icon: "☀️", panels: 1200, capacity_kw: 3200, area_ha: 4.5 },
+  { id: "warehouse", label: "Centru Logistic Smart", x: 380, y: 200, icon: "🏬", area_sqm: 18000, automation_pct: 88, solar_roof_kw: 450 },
+  { id: "sort_center", label: "Centru Sortare AI", x: 540, y: 140, icon: "🤖", throughput_h: 6200, ai_accuracy: 98.7 },
+  { id: "charge_hub_nord", label: "Hub Reîncărcare Nord", x: 670, y: 70, icon: "⚡", chargers: 16, power_kw: 2400, solar_canopy: true },
+  { id: "charge_hub_sud", label: "Hub Reîncărcare Sud", x: 670, y: 310, icon: "⚡", chargers: 12, power_kw: 1800, solar_canopy: true },
+  { id: "locker_nord", label: "Lockere Zona Nord", x: 830, y: 60, icon: "📮", units: 240, utilization_pct: 74 },
+  { id: "locker_sud", label: "Lockere Zona Sud", x: 830, y: 330, icon: "📮", units: 180, utilization_pct: 69 },
+  { id: "retailer", label: "Retailer Major", x: 860, y: 160, icon: "🏪", daily_orders: 950 },
+  { id: "micro_depot", label: "Micro-Depozit Urban", x: 800, y: 260, icon: "📦", ev_cargo_bikes: 10 },
+];
+
+const THREATS = [
+  { x: 690, y: 80, r: 45, type: "🎯", label: "Lunetiști", active_defcon: 2 },
+  { x: 760, y: 310, r: 55, type: "💣", label: "Câmp Minat", active_defcon: 1 },
+  { x: 880, y: 150, r: 40, type: "🚀", label: "AA Inamic", active_defcon: 3 },
+  { x: 620, y: 280, r: 50, type: "💥", label: "Artilerie", active_defcon: 2 },
+  { x: 800, y: 230, r: 35, type: "📡", label: "EW Jamming", active_defcon: 3 },
+];
+
+const MODE_COLORS = {
+  rail: "#4ade80", road: "#94a3b8", truck: "#f59e0b", air: "#60a5fa", tactical: "#f97316",
+  combat: "#ef4444", ev: "#22d3ee", ev_van: "#a78bfa", bike: "#34d399", heli: "#ef4444",
+};
+
+const STATUS_C = { operational: "#22c55e", standby: "#60a5fa", alert: "#f59e0b", engaged: "#f97316", combat: "#ef4444" };
+
+/* ═══════════════════════════════════════════
+   SVG PATTERNS
+   ═══════════════════════════════════════════ */
+const Patterns = () => (
   <svg width="0" height="0" style={{ position: "absolute" }}>
     <defs>
-      <pattern id="camo" patternUnits="userSpaceOnUse" width="200" height="200">
-        <rect width="200" height="200" fill="#1a1f14" />
-        <ellipse cx="30" cy="40" rx="45" ry="30" fill="#2a3320" transform="rotate(15 30 40)" />
-        <ellipse cx="120" cy="30" rx="50" ry="25" fill="#1f2818" transform="rotate(-20 120 30)" />
-        <ellipse cx="80" cy="100" rx="40" ry="35" fill="#2d3924" transform="rotate(30 80 100)" />
-        <ellipse cx="160" cy="120" rx="35" ry="28" fill="#222b1a" transform="rotate(-10 160 120)" />
-        <ellipse cx="40" cy="160" rx="45" ry="20" fill="#2a3320" transform="rotate(25 40 160)" />
-        <ellipse cx="140" cy="170" rx="30" ry="25" fill="#1f2818" transform="rotate(-30 140 170)" />
-        <ellipse cx="100" cy="50" rx="20" ry="15" fill="#0f1509" />
-        <ellipse cx="170" cy="80" rx="18" ry="22" fill="#0f1509" />
-        <ellipse cx="20" cy="100" rx="15" ry="20" fill="#161d10" />
+      <pattern id="camo" patternUnits="userSpaceOnUse" width="180" height="180">
+        <rect width="180" height="180" fill="#12170e" />
+        <ellipse cx="25" cy="35" rx="40" ry="28" fill="#1e2616" transform="rotate(12 25 35)" />
+        <ellipse cx="110" cy="25" rx="45" ry="22" fill="#161e10" transform="rotate(-18 110 25)" />
+        <ellipse cx="70" cy="90" rx="35" ry="30" fill="#222c1c" transform="rotate(28 70 90)" />
+        <ellipse cx="150" cy="110" rx="30" ry="24" fill="#1a2214" transform="rotate(-8 150 110)" />
+        <ellipse cx="35" cy="150" rx="40" ry="18" fill="#1e2616" transform="rotate(22 35 150)" />
+        <ellipse cx="130" cy="160" rx="25" ry="20" fill="#161e10" />
+        <ellipse cx="90" cy="45" rx="16" ry="12" fill="#0c1008" />
+        <ellipse cx="160" cy="70" rx="14" ry="18" fill="#0c1008" />
       </pattern>
-      <pattern id="grid-military" patternUnits="userSpaceOnUse" width="40" height="40">
-        <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#3a4a2a" strokeWidth="0.5" opacity="0.3" />
+      <pattern id="milgrid" patternUnits="userSpaceOnUse" width="50" height="50">
+        <path d="M 50 0 L 0 0 0 50" fill="none" stroke="#2a3a1a" strokeWidth="0.4" opacity="0.25" />
       </pattern>
-      <pattern id="solar" patternUnits="userSpaceOnUse" width="60" height="60">
-        <rect width="60" height="60" fill="#0a1a12" />
-        <rect x="2" y="2" width="26" height="26" rx="2" fill="#0d2818" stroke="#1a4a2e" strokeWidth="0.5" />
-        <rect x="32" y="2" width="26" height="26" rx="2" fill="#0d2818" stroke="#1a4a2e" strokeWidth="0.5" />
-        <rect x="2" y="32" width="26" height="26" rx="2" fill="#0d2818" stroke="#1a4a2e" strokeWidth="0.5" />
-        <rect x="32" y="32" width="26" height="26" rx="2" fill="#0d2818" stroke="#1a4a2e" strokeWidth="0.5" />
-        <line x1="15" y1="2" x2="15" y2="28" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="2" y1="15" x2="28" y2="15" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="45" y1="2" x2="45" y2="28" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="32" y1="15" x2="58" y2="15" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="15" y1="32" x2="15" y2="58" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="2" y1="45" x2="28" y2="45" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="45" y1="32" x2="45" y2="58" stroke="#1a4a2e" strokeWidth="0.3" />
-        <line x1="32" y1="45" x2="58" y2="45" stroke="#1a4a2e" strokeWidth="0.3" />
+      <pattern id="solarpanel" patternUnits="userSpaceOnUse" width="50" height="50">
+        <rect width="50" height="50" fill="#071510" />
+        <rect x="1" y="1" width="23" height="23" rx="1.5" fill="#0a2218" stroke="#15503a" strokeWidth="0.4" />
+        <rect x="26" y="1" width="23" height="23" rx="1.5" fill="#0a2218" stroke="#15503a" strokeWidth="0.4" />
+        <rect x="1" y="26" width="23" height="23" rx="1.5" fill="#0a2218" stroke="#15503a" strokeWidth="0.4" />
+        <rect x="26" y="26" width="23" height="23" rx="1.5" fill="#0a2218" stroke="#15503a" strokeWidth="0.4" />
+        <line x1="12.5" y1="1" x2="12.5" y2="24" stroke="#15503a" strokeWidth="0.3" />
+        <line x1="37.5" y1="1" x2="37.5" y2="24" stroke="#15503a" strokeWidth="0.3" />
+        <line x1="12.5" y1="26" x2="12.5" y2="49" stroke="#15503a" strokeWidth="0.3" />
+        <line x1="37.5" y1="26" x2="37.5" y2="49" stroke="#15503a" strokeWidth="0.3" />
       </pattern>
-      <filter id="glow-green">
-        <feGaussianBlur stdDeviation="3" result="blur" />
-        <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
-      </filter>
-      <filter id="glow-red">
-        <feGaussianBlur stdDeviation="4" result="blur" />
-        <feFlood floodColor="#ff0000" floodOpacity="0.3" />
-        <feComposite in2="blur" operator="in" />
-        <feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge>
-      </filter>
-      <filter id="glow-amber">
-        <feGaussianBlur stdDeviation="3" result="blur" />
-        <feFlood floodColor="#f59e0b" floodOpacity="0.4" />
-        <feComposite in2="blur" operator="in" />
-        <feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge>
-      </filter>
+      <filter id="glow"><feGaussianBlur stdDeviation="3" /><feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge></filter>
+      <filter id="glowR"><feGaussianBlur stdDeviation="4" result="b" /><feFlood floodColor="#f00" floodOpacity="0.35" /><feComposite in2="b" operator="in" /><feMerge><feMergeNode /><feMergeNode in="SourceGraphic" /></feMerge></filter>
     </defs>
   </svg>
 );
 
 /* ═══════════════════════════════════════════
-   DATA MODELS
+   MAP COMPONENTS
    ═══════════════════════════════════════════ */
-const THREAT_LEVELS = ["DEFCON 5 - Pace", "DEFCON 4 - Alertă Crescută", "DEFCON 3 - Forțe Pregătite", "DEFCON 2 - Pas de Război", "DEFCON 1 - Război Iminent"];
-const WEATHER_CONDITIONS = ["Senin", "Înnorat", "Ploaie ușoară", "Ploaie torențială", "Ninsoare", "Furtună", "Ceață densă"];
-const TERRAIN_TYPES = ["Câmpie", "Deal/Colină", "Munte", "Pădure densă", "Urban", "Deșert"];
-
-const MILITARY_NODES = [
-  { id: "hq", label: "Comandament Central", x: 60, y: 340, icon: "⭐", type: "hq", personnel: 250, status: "operational" },
-  { id: "depot", label: "Depozit Strategic", x: 60, y: 180, icon: "🏭", type: "origin", capacity: 5000, fuel_reserve: 12000, status: "operational" },
-  { id: "train", label: "Nod Feroviar", x: 220, y: 120, icon: "🚆", type: "rail", throughput: 800, status: "operational" },
-  { id: "airfield", label: "Aerodrom Militar", x: 220, y: 310, icon: "✈️", type: "air", aircraft: 4, status: "standby" },
-  { id: "logbase", label: "Baza Logistică Avansată", x: 420, y: 200, icon: "📦", type: "base", capacity: 2000, personnel: 120, status: "operational" },
-  { id: "mobile", label: "Depozit Mobil Container", x: 600, y: 140, icon: "🏗️", type: "mobile", containers: 12, mobility: "high", status: "operational" },
-  { id: "fob1", label: "FOB Alpha", x: 720, y: 80, icon: "🔺", type: "fob", personnel: 45, threat: "medium", status: "alert" },
-  { id: "fob2", label: "FOB Bravo", x: 750, y: 250, icon: "🔺", type: "fob", personnel: 60, threat: "high", status: "engaged" },
-  { id: "forward", label: "Punct Comandă Dislocabil", x: 850, y: 170, icon: "⚔️", type: "destination", personnel: 30, threat: "critical", status: "combat" },
-];
-
-const MILITARY_ROUTES = [
-  { from: "depot", to: "train", mode: "rail", distance: 320, co2Traditional: 45, co2Green: 12, fuel: 0, fuelGreen: 0, time: 4.5, reliability: 95, label: "Feroviar Principal", capacity: 800, risk: "low" },
-  { from: "depot", to: "airfield", mode: "road", distance: 15, co2Traditional: 5, co2Green: 3, fuel: 6, fuelGreen: 3, time: 0.3, reliability: 99, label: "Acces Aerodrom", capacity: 200, risk: "minimal" },
-  { from: "train", to: "logbase", mode: "truck_hybrid", distance: 85, co2Traditional: 28, co2Green: 14, fuel: 32, fuelGreen: 18, time: 1.5, reliability: 88, label: "Camion Hibrid Euro 6", capacity: 120, risk: "medium" },
-  { from: "airfield", to: "logbase", mode: "air", distance: 180, co2Traditional: 90, co2Green: 70, fuel: 120, fuelGreen: 90, time: 0.5, reliability: 92, label: "Transport Aerian C-130", capacity: 50, risk: "low" },
-  { from: "logbase", to: "mobile", mode: "truck_hybrid", distance: 60, co2Traditional: 22, co2Green: 10, fuel: 25, fuelGreen: 12, time: 1.2, reliability: 82, label: "Convoi Protejat", capacity: 80, risk: "medium" },
-  { from: "mobile", to: "fob1", mode: "truck_tactical", distance: 35, co2Traditional: 15, co2Green: 8, fuel: 18, fuelGreen: 10, time: 0.8, reliability: 70, label: "Distribuție Tactică", capacity: 30, risk: "high" },
-  { from: "mobile", to: "fob2", mode: "truck_tactical", distance: 50, co2Traditional: 20, co2Green: 11, fuel: 22, fuelGreen: 13, time: 1.0, reliability: 65, label: "Convoi Zona Roșie", capacity: 30, risk: "critical" },
-  { from: "fob1", to: "forward", mode: "light_vehicle", distance: 25, co2Traditional: 10, co2Green: 5, fuel: 12, fuelGreen: 6, time: 0.5, reliability: 60, label: "Vehicul Ușor Blindat", capacity: 10, risk: "critical" },
-  { from: "fob2", to: "forward", mode: "light_vehicle", distance: 30, co2Traditional: 12, co2Green: 6, fuel: 14, fuelGreen: 7, time: 0.6, reliability: 55, label: "Vehicul Ușor Zona Fierbinte", capacity: 10, risk: "critical" },
-];
-
-const MILITARY_THREATS = [
-  { x: 680, y: 60, radius: 50, type: "artillery", label: "Artilerie Inamică" },
-  { x: 790, y: 300, radius: 60, type: "mines", label: "Câmp Minat" },
-  { x: 880, y: 120, radius: 45, type: "aa", label: "Apărare Antiaeriană" },
-  { x: 750, y: 170, radius: 40, type: "sniper", label: "Zonă Lunetiști" },
-];
-
-const CIVILIAN_NODES = [
-  { id: "factory", label: "Fabrică Producție", x: 60, y: 240, icon: "🏭", type: "origin", production: 2000, solar_kw: 500, emissions: "ISO 14001" },
-  { id: "solar_hub", label: "Hub Solar Încărcare", x: 200, y: 120, icon: "☀️", type: "solar", capacity_kw: 1200, panels: 480, efficiency: 94 },
-  { id: "electruck_dep", label: "Depou Camioane Electrice", x: 200, y: 350, icon: "🔋", type: "ev_depot", vehicles: 24, charging_slots: 12, avg_range: 350 },
-  { id: "warehouse", label: "Centru Logistic Smart", x: 420, y: 220, icon: "🏬", type: "warehouse", area_sqm: 15000, automation: 85, solar_roof: true },
-  { id: "sort_center", label: "Centru Sortare AI", x: 580, y: 130, icon: "🤖", type: "sorting", throughput: 5000, ai_accuracy: 98.5 },
-  { id: "locker_zone1", label: "Lockere Zona Nord", x: 720, y: 80, icon: "📮", type: "locker", units: 200, utilization: 72 },
-  { id: "locker_zone2", label: "Lockere Zona Sud", x: 720, y: 280, icon: "📮", type: "locker", units: 150, utilization: 68 },
-  { id: "retailer_big", label: "Retailer Mare", x: 800, y: 180, icon: "🏪", type: "retailer", daily_orders: 800 },
-  { id: "micro_depot", label: "Micro-Depozit Urban", x: 620, y: 320, icon: "📦", type: "micro", capacity: 500, ev_cargo_bikes: 8 },
-];
-
-const CIVILIAN_ROUTES = [
-  { from: "factory", to: "solar_hub", mode: "ev_truck", distance: 8, co2Traditional: 4, co2Green: 0, fuel: 5, fuelGreen: 0, time: 0.2, reliability: 99, label: "Transfer Solar Hub", capacity: 500, cost_per_km: 0.8 },
-  { from: "factory", to: "electruck_dep", mode: "ev_truck", distance: 5, co2Traditional: 3, co2Green: 0, fuel: 4, fuelGreen: 0, time: 0.15, reliability: 99, label: "Încărcare Flotă EV", capacity: 400, cost_per_km: 0.8 },
-  { from: "solar_hub", to: "warehouse", mode: "ev_truck", distance: 120, co2Traditional: 35, co2Green: 0, fuel: 40, fuelGreen: 0, time: 1.8, reliability: 96, label: "Transport Electric Solar", capacity: 300, cost_per_km: 0.6 },
-  { from: "electruck_dep", to: "warehouse", mode: "ev_truck", distance: 115, co2Traditional: 33, co2Green: 0, fuel: 38, fuelGreen: 0, time: 1.7, reliability: 96, label: "Camion EV Direct", capacity: 300, cost_per_km: 0.6 },
-  { from: "warehouse", to: "sort_center", mode: "ev_van", distance: 30, co2Traditional: 10, co2Green: 0, fuel: 12, fuelGreen: 0, time: 0.5, reliability: 98, label: "Van Electric Sortare", capacity: 200, cost_per_km: 0.4 },
-  { from: "sort_center", to: "locker_zone1", mode: "ev_van", distance: 40, co2Traditional: 12, co2Green: 0, fuel: 14, fuelGreen: 0, time: 0.7, reliability: 97, label: "Livrare Lockere Nord", capacity: 100, cost_per_km: 0.4 },
-  { from: "sort_center", to: "locker_zone2", mode: "ev_van", distance: 45, co2Traditional: 14, co2Green: 0, fuel: 16, fuelGreen: 0, time: 0.8, reliability: 97, label: "Livrare Lockere Sud", capacity: 100, cost_per_km: 0.4 },
-  { from: "sort_center", to: "retailer_big", mode: "ev_truck", distance: 55, co2Traditional: 18, co2Green: 0, fuel: 20, fuelGreen: 0, time: 0.9, reliability: 95, label: "Camion EV Retailer", capacity: 250, cost_per_km: 0.6 },
-  { from: "warehouse", to: "micro_depot", mode: "ev_van", distance: 35, co2Traditional: 11, co2Green: 0, fuel: 13, fuelGreen: 0, time: 0.6, reliability: 98, label: "Van EV Micro-Depozit", capacity: 150, cost_per_km: 0.4 },
-  { from: "micro_depot", to: "locker_zone2", mode: "cargo_bike", distance: 8, co2Traditional: 3, co2Green: 0, fuel: 4, fuelGreen: 0, time: 0.3, reliability: 99, label: "Cargo Bike Electric", capacity: 20, cost_per_km: 0.1 },
-];
-
-const modeColors = {
-  rail: "#4ade80", truck_hybrid: "#f59e0b", truck_tactical: "#ef4444", light_vehicle: "#f87171",
-  air: "#60a5fa", road: "#94a3b8", ev_truck: "#22d3ee", ev_van: "#a78bfa", cargo_bike: "#34d399",
-  heli: "#ef4444",
-};
-
-const riskColors = { minimal: "#22c55e", low: "#4ade80", medium: "#f59e0b", high: "#f97316", critical: "#ef4444" };
-const statusColors = { operational: "#22c55e", standby: "#60a5fa", alert: "#f59e0b", engaged: "#f97316", combat: "#ef4444" };
-
-/* ═══════════════════════════════════════════
-   UTILITY FUNCTIONS
-   ═══════════════════════════════════════════ */
-function bezierMid(x1, y1, x2, y2, offset = -30) {
-  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-  const dx = x2 - x1, dy = y2 - y1;
-  const len = Math.sqrt(dx * dx + dy * dy) || 1;
-  return { cx: mx + (-dy / len) * offset, cy: my + (dx / len) * offset };
+function bz(x1, y1, x2, y2, off = -28) {
+  const mx = (x1 + x2) / 2, my = (y1 + y2) / 2, dx = x2 - x1, dy = y2 - y1, l = Math.sqrt(dx * dx + dy * dy) || 1;
+  return { cx: mx + (-dy / l) * off, cy: my + (dx / l) * off };
 }
 
-function formatNum(n) { return n >= 1000 ? (n / 1000).toFixed(1) + "k" : n.toString(); }
-
-/* ═══════════════════════════════════════════
-   COMPONENTS
-   ═══════════════════════════════════════════ */
-function MilitaryMap({ nodes, routes, threats, activeRoute, onRouteClick, heliActive, threatLevel, weather }) {
-  const svgW = 940, svgH = 420;
-  const showThreats = threatLevel >= 2;
-
+function TacticalMap({ nodes, computedRoutes, threats, active, onRoute, heliActive, vars }) {
+  const W = 940, H = 400;
+  const defcon = DEFCON[vars.threatLevel];
+  const weather = WEATHER_DATA[vars.weather];
   return (
-    <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", maxHeight: 400 }}>
-      <rect width={svgW} height={svgH} fill="url(#camo)" />
-      <rect width={svgW} height={svgH} fill="url(#grid-military)" />
-      <rect width={svgW} height={svgH} fill="rgba(0,0,0,0.3)" />
-
-      {/* Coordinate markers */}
-      {[0,100,200,300,400,500,600,700,800,900].map(x => (
-        <text key={`cx${x}`} x={x} y={svgH - 4} fill="#3a4a2a" fontSize="7" fontFamily="monospace">{x}</text>
-      ))}
-      {[0,100,200,300,400].map(y => (
-        <text key={`cy${y}`} x={4} y={y} fill="#3a4a2a" fontSize="7" fontFamily="monospace">{y}</text>
-      ))}
-
-      {/* Threat zones */}
-      {showThreats && threats.map((t, i) => (
-        <g key={`threat-${i}`}>
-          <circle cx={t.x} cy={t.y} r={t.radius} fill="#ff000010" stroke="#ff0000" strokeWidth={1.5} strokeDasharray="6 3" filter="url(#glow-red)">
-            <animate attributeName="r" values={`${t.radius - 3};${t.radius + 3};${t.radius - 3}`} dur="2s" repeatCount="indefinite" />
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block" }}>
+      <rect width={W} height={H} fill="url(#camo)" />
+      <rect width={W} height={H} fill="url(#milgrid)" />
+      <rect width={W} height={H} fill="rgba(0,0,0,0.25)" />
+      {/* coords */}
+      {Array.from({ length: 10 }, (_, i) => i * 100).map(x => <text key={x} x={x + 2} y={H - 3} fill="#2a3a1a" fontSize="6" fontFamily="monospace">{x}</text>)}
+      {/* threats */}
+      {threats.filter(t => vars.threatLevel >= t.active_defcon).map((t, i) => (
+        <g key={i}>
+          <circle cx={t.x} cy={t.y} r={t.r} fill="#ff000008" stroke="#ff0000" strokeWidth={1.2} strokeDasharray="5 3" filter="url(#glowR)">
+            <animate attributeName="r" values={`${t.r - 2};${t.r + 4};${t.r - 2}`} dur="2.5s" repeatCount="indefinite" />
           </circle>
-          <text x={t.x} y={t.y - t.radius - 6} textAnchor="middle" fill="#ff4444" fontSize="8" fontWeight="700" fontFamily="monospace">⚠ {t.label}</text>
-          <text x={t.x} y={t.y} textAnchor="middle" fill="#ff4444" fontSize="14">
-            {t.type === "artillery" ? "💥" : t.type === "mines" ? "💣" : t.type === "aa" ? "🚀" : "🎯"}
-          </text>
+          <text x={t.x} y={t.y + 4} textAnchor="middle" fontSize="16">{t.type}</text>
+          <text x={t.x} y={t.y - t.r - 4} textAnchor="middle" fill="#ff5555" fontSize="7" fontWeight="700" fontFamily="monospace">⚠ {t.label}</text>
         </g>
       ))}
-
-      {/* Routes */}
-      {routes.map((r, i) => {
+      {/* routes */}
+      {computedRoutes.map((r, i) => {
         const fn = nodes.find(n => n.id === r.from), tn = nodes.find(n => n.id === r.to);
         if (!fn || !tn) return null;
-        const { cx, cy } = bezierMid(fn.x, fn.y, tn.x, tn.y);
-        const isActive = activeRoute === i;
-        const color = modeColors[r.mode] || "#64748b";
-        const riskC = riskColors[r.risk] || "#94a3b8";
+        const { cx, cy } = bz(fn.x, fn.y, tn.x, tn.y);
+        const on = active === i;
+        const c = MODE_COLORS[r.mode] || "#555";
         return (
-          <g key={i} onClick={() => onRouteClick(i)} style={{ cursor: "pointer" }}>
-            <path d={`M ${fn.x} ${fn.y} Q ${cx} ${cy} ${tn.x} ${tn.y}`} fill="none"
-              stroke={isActive ? color : "#3a4a2a"} strokeWidth={isActive ? 4 : 1.5}
-              strokeDasharray={isActive ? (r.risk === "critical" ? "8 4" : "none") : "4 4"}
-              filter={isActive ? "url(#glow-green)" : "none"} opacity={isActive ? 1 : 0.4} />
-            {isActive && (
-              <g>
-                <rect x={cx - 60} y={cy - 24} width={120} height={34} rx={4} fill="#0a0f08" fillOpacity={0.9} stroke={color} strokeWidth={0.5} />
-                <text x={cx} y={cy - 10} textAnchor="middle" fill={color} fontSize="9" fontWeight="800" fontFamily="monospace">{r.label}</text>
-                <text x={cx} y={cy + 2} textAnchor="middle" fill="#94a3b8" fontSize="8" fontFamily="monospace">{r.distance}km | {r.time}h | Risc: </text>
-                <text x={cx + 38} y={cy + 2} textAnchor="start" fill={riskC} fontSize="8" fontWeight="700" fontFamily="monospace">{r.risk.toUpperCase()}</text>
-              </g>
-            )}
+          <g key={i} onClick={() => onRoute(i)} style={{ cursor: "pointer" }}>
+            <path d={`M${fn.x} ${fn.y}Q${cx} ${cy} ${tn.x} ${tn.y}`} fill="none" stroke={on ? c : "#2a3a1a"} strokeWidth={on ? 3.5 : 1.2}
+              strokeDasharray={on ? (r.riskZone ? "7 3" : "none") : "4 3"} filter={on ? "url(#glow)" : "none"} opacity={on ? 1 : 0.35} />
+            {on && <g>
+              <rect x={cx - 72} y={cy - 28} width={144} height={42} rx={4} fill="#0a0e08ee" stroke={c} strokeWidth={0.6} />
+              <text x={cx} y={cy - 15} textAnchor="middle" fill={c} fontSize="8.5" fontWeight="800" fontFamily="monospace">{r.vehicleGreenData.emoji} {r.label}</text>
+              <text x={cx} y={cy - 4} textAnchor="middle" fill="#8a9a7a" fontSize="7" fontFamily="monospace">
+                {r.dist}km | {r.effectiveSpeedGreen}km/h | {r.timeGreen}h
+              </text>
+              <text x={cx} y={cy + 6} textAnchor="middle" fill="#6a8a5a" fontSize="7" fontFamily="monospace">
+                CO₂: {r.co2Green}kg | Combustibil: {r.fuelGreen}L | Fiab: {r.reliability}%
+              </text>
+            </g>}
           </g>
         );
       })}
-
-      {/* Heli route */}
+      {/* heli */}
       {heliActive && (() => {
-        const dep = nodes.find(n => n.id === "airfield"), fwd = nodes.find(n => n.id === "forward");
-        if (!dep || !fwd) return null;
-        const { cx, cy } = bezierMid(dep.x, dep.y, fwd.x, fwd.y, 60);
-        return (
-          <g>
-            <path d={`M ${dep.x} ${dep.y} Q ${cx} ${cy} ${fwd.x} ${fwd.y}`} fill="none" stroke="#ef4444" strokeWidth={3} strokeDasharray="8 4" filter="url(#glow-red)">
-              <animate attributeName="strokeDashoffset" values="24;0" dur="1s" repeatCount="indefinite" />
-            </path>
-            <text x={cx} y={cy - 12} textAnchor="middle" fill="#ef4444" fontSize="10" fontWeight="800" fontFamily="monospace">🚁 MEDEVAC / RESUPPLY</text>
-          </g>
-        );
+        const af = nodes.find(n => n.id === "airfield"), fw = nodes.find(n => n.id === "forward");
+        if (!af || !fw || !weather.airOps) return null;
+        const { cx, cy } = bz(af.x, af.y, fw.x, fw.y, 55);
+        return <g>
+          <path d={`M${af.x} ${af.y}Q${cx} ${cy} ${fw.x} ${fw.y}`} fill="none" stroke="#ef4444" strokeWidth={3} strokeDasharray="7 3" filter="url(#glowR)">
+            <animate attributeName="strokeDashoffset" values="20;0" dur="0.8s" repeatCount="indefinite" />
+          </path>
+          <text x={cx} y={cy - 10} textAnchor="middle" fill="#ef4444" fontSize="9" fontWeight="900" fontFamily="monospace">🚁 CASEVAC / RESUPPLY</text>
+        </g>;
       })()}
-
-      {/* Nodes */}
-      {nodes.map((n) => {
-        const sc = statusColors[n.status] || "#64748b";
-        return (
-          <g key={n.id}>
-            <circle cx={n.x} cy={n.y} r={24} fill="#0a0f08" fillOpacity={0.85} stroke={sc} strokeWidth={2} />
-            {n.status === "combat" && <circle cx={n.x} cy={n.y} r={28} fill="none" stroke="#ef4444" strokeWidth={1} opacity={0.5}>
-              <animate attributeName="r" values="28;34;28" dur="1.5s" repeatCount="indefinite" />
-              <animate attributeName="opacity" values="0.5;0.1;0.5" dur="1.5s" repeatCount="indefinite" />
-            </circle>}
-            <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize="18">{n.icon}</text>
-            <rect x={n.x - 40} y={n.y + 28} width={80} height={14} rx={2} fill="#0a0f08" fillOpacity={0.8} />
-            <text x={n.x} y={n.y + 38} textAnchor="middle" fill="#8aa878" fontSize="7.5" fontWeight="700" fontFamily="monospace">{n.label}</text>
-            <circle cx={n.x + 20} cy={n.y - 18} r={4} fill={sc} />
-          </g>
-        );
+      {/* nodes */}
+      {nodes.map(n => {
+        const sc = STATUS_C[n.status] || "#555";
+        return <g key={n.id}>
+          {n.status === "combat" && <circle cx={n.x} cy={n.y} r={30} fill="none" stroke="#ef4444" strokeWidth={0.8} opacity={0.4}>
+            <animate attributeName="r" values="28;36;28" dur="1.8s" repeatCount="indefinite" />
+          </circle>}
+          <circle cx={n.x} cy={n.y} r={22} fill="#080c06ee" stroke={sc} strokeWidth={1.8} />
+          <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize="16">{n.icon}</text>
+          <rect x={n.x - 42} y={n.y + 26} width={84} height={12} rx={2} fill="#080c06dd" />
+          <text x={n.x} y={n.y + 35} textAnchor="middle" fill="#7a9a6a" fontSize="6.5" fontWeight="700" fontFamily="monospace">{n.label}</text>
+          <circle cx={n.x + 18} cy={n.y - 16} r={3.5} fill={sc} />
+        </g>;
       })}
-
-      {/* Weather overlay */}
-      {weather >= 3 && <rect width={svgW} height={svgH} fill="#ffffff" opacity={0.03} />}
-
-      {/* Top info bar */}
-      <rect x={0} y={0} width={svgW} height={22} fill="#0a0f08" fillOpacity={0.9} />
-      <text x={10} y={15} fill="#4ade80" fontSize="9" fontWeight="700" fontFamily="monospace">
-        TACTICAL LOGISTICS OVERLAY | {THREAT_LEVELS[threatLevel]} | METEO: {WEATHER_CONDITIONS[weather]}
-      </text>
-      <text x={svgW - 10} y={15} textAnchor="end" fill="#3a4a2a" fontSize="9" fontFamily="monospace">
-        {new Date().toLocaleTimeString()} ZULU
+      {/* top bar */}
+      <rect width={W} height={20} fill="#080c06ee" />
+      <text x={8} y={14} fill={defcon.color} fontSize="8.5" fontWeight="800" fontFamily="monospace">
+        ◆ {defcon.name} | METEO: {weather.name} | TEREN: {TERRAIN_DATA[vars.terrain].name} | OPS AERIENE: {weather.airOps ? "DA" : "INTERZISE"} | ESCORTĂ: {defcon.escort ? "OBLIGATORIE" : "NU"}
       </text>
     </svg>
   );
 }
 
-function CivilianMap({ nodes, routes, activeRoute, onRouteClick }) {
-  const svgW = 940, svgH = 420;
+function GreenMap({ nodes, computedRoutes, active, onRoute, vars }) {
+  const W = 940, H = 400;
+  const weather = WEATHER_DATA[vars.weather];
+  const solarEff = Math.round(weather.solarEff * 100);
   return (
-    <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", maxHeight: 400 }}>
-      <rect width={svgW} height={svgH} fill="url(#solar)" />
-      <rect width={svgW} height={svgH} fill="rgba(5,20,12,0.4)" />
-
-      {/* Decorative sun rays */}
-      {[0, 30, 60, 90, 120, 150].map(deg => (
-        <line key={deg} x1={svgW - 60} y1={40} x2={svgW - 60 + Math.cos(deg * Math.PI / 180) * 300} y2={40 + Math.sin(deg * Math.PI / 180) * 300}
-          stroke="#22c55e" strokeWidth={0.3} opacity={0.15} />
-      ))}
-      <circle cx={svgW - 60} cy={40} r={20} fill="#fbbf24" opacity={0.15} />
-      <circle cx={svgW - 60} cy={40} r={12} fill="#fbbf24" opacity={0.25} />
-
-      {/* Routes */}
-      {routes.map((r, i) => {
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", display: "block" }}>
+      <rect width={W} height={H} fill="url(#solarpanel)" />
+      <rect width={W} height={H} fill="rgba(3,15,8,0.45)" />
+      {/* sun */}
+      {solarEff > 30 && <>
+        {Array.from({ length: 12 }, (_, i) => i * 30).map(d => (
+          <line key={d} x1={W - 50} y1={35} x2={W - 50 + Math.cos(d * Math.PI / 180) * 250} y2={35 + Math.sin(d * Math.PI / 180) * 250}
+            stroke="#22c55e" strokeWidth={0.3} opacity={solarEff / 500} />
+        ))}
+        <circle cx={W - 50} cy={35} r={16} fill="#fbbf24" opacity={solarEff / 200}>
+          <animate attributeName="r" values="14;18;14" dur="4s" repeatCount="indefinite" />
+        </circle>
+      </>}
+      {/* routes */}
+      {computedRoutes.map((r, i) => {
         const fn = nodes.find(n => n.id === r.from), tn = nodes.find(n => n.id === r.to);
         if (!fn || !tn) return null;
-        const { cx, cy } = bezierMid(fn.x, fn.y, tn.x, tn.y);
-        const isActive = activeRoute === i;
-        const color = modeColors[r.mode] || "#22d3ee";
-        return (
-          <g key={i} onClick={() => onRouteClick(i)} style={{ cursor: "pointer" }}>
-            <path d={`M ${fn.x} ${fn.y} Q ${cx} ${cy} ${tn.x} ${tn.y}`} fill="none"
-              stroke={isActive ? color : "#1a4a2e"} strokeWidth={isActive ? 3.5 : 1.5}
-              strokeDasharray={isActive ? "none" : "6 4"} filter={isActive ? "url(#glow-green)" : "none"} opacity={isActive ? 1 : 0.35} />
-            {isActive && (
-              <g>
-                <rect x={cx - 55} y={cy - 22} width={110} height={30} rx={6} fill="#0a1a12" fillOpacity={0.9} stroke={color} strokeWidth={0.5} />
-                <text x={cx} y={cy - 8} textAnchor="middle" fill={color} fontSize="9" fontWeight="700" fontFamily="monospace">{r.label}</text>
-                <text x={cx} y={cy + 3} textAnchor="middle" fill="#6ee7b7" fontSize="8" fontFamily="monospace">{r.distance}km | CO₂: 0g | ⚡{r.cost_per_km}€/km</text>
-              </g>
-            )}
-          </g>
-        );
+        const { cx, cy } = bz(fn.x, fn.y, tn.x, tn.y);
+        const on = active === i;
+        const c = MODE_COLORS[r.mode] || "#22d3ee";
+        return <g key={i} onClick={() => onRoute(i)} style={{ cursor: "pointer" }}>
+          <path d={`M${fn.x} ${fn.y}Q${cx} ${cy} ${tn.x} ${tn.y}`} fill="none" stroke={on ? c : "#103a25"} strokeWidth={on ? 3 : 1.2}
+            strokeDasharray={on ? "none" : "5 3"} filter={on ? "url(#glow)" : "none"} opacity={on ? 1 : 0.3} />
+          {on && <g>
+            <rect x={cx - 65} y={cy - 26} width={130} height={38} rx={5} fill="#051510ee" stroke={c} strokeWidth={0.5} />
+            <text x={cx} y={cy - 13} textAnchor="middle" fill={c} fontSize="8.5" fontWeight="800" fontFamily="monospace">{r.vehicleGreenData.emoji} {r.label}</text>
+            <text x={cx} y={cy - 2} textAnchor="middle" fill="#4ade80" fontSize="7" fontFamily="monospace">{r.dist}km | {r.effectiveSpeedGreen}km/h | {r.timeGreen}h</text>
+            <text x={cx} y={cy + 8} textAnchor="middle" fill="#22c55e" fontSize="7" fontFamily="monospace">CO₂: {r.co2Green}kg | Cost: {r.costGreen}€ | {r.needsCharging ? "⚡REÎNCĂRCARE" : "✓ Autonomie OK"}</text>
+          </g>}
+        </g>;
       })}
-
-      {/* Nodes */}
-      {nodes.map((n) => (
+      {/* nodes */}
+      {nodes.map(n => (
         <g key={n.id}>
-          <circle cx={n.x} cy={n.y} r={22} fill="#0a1a12" fillOpacity={0.85} stroke="#22c55e" strokeWidth={1.5} />
-          {n.solar_roof && <circle cx={n.x} cy={n.y} r={26} fill="none" stroke="#fbbf24" strokeWidth={1} opacity={0.4} strokeDasharray="3 3">
-            <animate attributeName="strokeDashoffset" values="12;0" dur="3s" repeatCount="indefinite" />
+          {(n.solar_canopy || n.solar_roof_kw || n.panels) && <circle cx={n.x} cy={n.y} r={27} fill="none" stroke="#fbbf24" strokeWidth={0.8} opacity={0.35} strokeDasharray="3 2">
+            <animate attributeName="strokeDashoffset" values="10;0" dur="3s" repeatCount="indefinite" />
           </circle>}
-          <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize="16">{n.icon}</text>
-          <rect x={n.x - 38} y={n.y + 26} width={76} height={13} rx={3} fill="#0a1a12" fillOpacity={0.85} />
-          <text x={n.x} y={n.y + 35} textAnchor="middle" fill="#6ee7b7" fontSize="7" fontWeight="600" fontFamily="monospace">{n.label}</text>
+          <circle cx={n.x} cy={n.y} r={20} fill="#051510ee" stroke="#1a6a40" strokeWidth={1.5} />
+          <text x={n.x} y={n.y + 5} textAnchor="middle" fontSize="15">{n.icon}</text>
+          <rect x={n.x - 40} y={n.y + 24} width={80} height={12} rx={2.5} fill="#051510dd" />
+          <text x={n.x} y={n.y + 33} textAnchor="middle" fill="#4ade80" fontSize="6.5" fontWeight="600" fontFamily="monospace">{n.label}</text>
         </g>
       ))}
-
-      {/* Top bar */}
-      <rect x={0} y={0} width={svgW} height={22} fill="#0a1a12" fillOpacity={0.9} />
-      <text x={10} y={15} fill="#22c55e" fontSize="9" fontWeight="700" fontFamily="monospace">
-        ☀️ GREEN LOGISTICS NETWORK | 100% ELECTRIC | ZERO EMISII DIRECTE
+      <rect width={W} height={20} fill="#051510ee" />
+      <text x={8} y={14} fill="#22c55e" fontSize="8.5" fontWeight="800" fontFamily="monospace">
+        ☀ GREEN NETWORK | Eficiență Solară: {solarEff}% | Grid Carbon: {vars.gridCarbonIntensity}g/kWh | 100% ELECTRIC | ZERO EMISII DIRECTE
       </text>
-      <text x={svgW - 10} y={15} textAnchor="end" fill="#1a4a2e" fontSize="9" fontFamily="monospace">LIVE TRACKING</text>
     </svg>
   );
 }
 
-function StatCard({ label, value, unit, color, sub, icon }) {
+/* ═══════════════════════════════════════════
+   STAT + UI COMPONENTS
+   ═══════════════════════════════════════════ */
+function Stat({ label, value, unit, color, sub, icon }) {
   return (
-    <div style={{ background: "rgba(10,15,20,0.6)", border: `1px solid ${color}25`, borderRadius: 10, padding: "12px 14px", flex: 1, minWidth: 130, backdropFilter: "blur(8px)" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
-        {icon && <span style={{ fontSize: 14 }}>{icon}</span>}
-        <span style={{ fontSize: 9, color: "#7a8a7a", letterSpacing: "0.08em", textTransform: "uppercase", fontFamily: "monospace" }}>{label}</span>
-      </div>
-      <div style={{ fontSize: 26, fontWeight: 900, color, lineHeight: 1, fontFamily: "monospace" }}>{value}<span style={{ fontSize: 12, fontWeight: 500, marginLeft: 3 }}>{unit}</span></div>
-      {sub && <div style={{ fontSize: 9, color: "#5a6a5a", marginTop: 3, fontFamily: "monospace" }}>{sub}</div>}
+    <div style={{ background: "rgba(8,12,6,0.7)", border: `1px solid ${color}20`, borderRadius: 8, padding: "10px 12px", flex: 1, minWidth: 120 }}>
+      <div style={{ fontSize: 8, color: "#5a6a4a", letterSpacing: "0.08em", textTransform: "uppercase", fontFamily: "monospace", marginBottom: 3 }}>{icon} {label}</div>
+      <div style={{ fontSize: 22, fontWeight: 900, color, fontFamily: "monospace", lineHeight: 1 }}>{value}<span style={{ fontSize: 10, fontWeight: 500, marginLeft: 2 }}>{unit}</span></div>
+      {sub && <div style={{ fontSize: 8, color: "#3a4a2a", marginTop: 2, fontFamily: "monospace" }}>{sub}</div>}
     </div>
   );
 }
 
-function ComparisonBar({ label, traditional, green, unit, maxVal, icon }) {
-  const tPct = Math.min((traditional / maxVal) * 100, 100);
-  const gPct = Math.min((green / maxVal) * 100, 100);
-  const saving = traditional > 0 ? Math.round(((traditional - green) / traditional) * 100) : 100;
+function Bar({ label, trad, green, unit, max, icon }) {
+  const sav = trad > 0 ? Math.round(((trad - green) / trad) * 100) : 100;
   return (
-    <div style={{ marginBottom: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
-        <span style={{ fontSize: 11, color: "#b0c4a8", fontWeight: 700, fontFamily: "monospace" }}>{icon} {label}</span>
-        <span style={{ fontSize: 12, fontWeight: 900, color: saving >= 50 ? "#22c55e" : "#f59e0b", fontFamily: "monospace" }}>-{saving}%</span>
+    <div style={{ marginBottom: 14 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+        <span style={{ fontSize: 10, color: "#8a9a7a", fontWeight: 700, fontFamily: "monospace" }}>{icon} {label}</span>
+        <span style={{ fontSize: 11, fontWeight: 900, color: sav >= 50 ? "#22c55e" : sav >= 20 ? "#f59e0b" : "#ef4444", fontFamily: "monospace" }}>
+          {sav > 0 ? `-${sav}%` : "0%"}
+        </span>
       </div>
-      <div style={{ position: "relative", height: 28, background: "#0a0f08", borderRadius: 6, overflow: "hidden", border: "1px solid #1a2a1a" }}>
-        <div style={{ position: "absolute", top: 0, left: 0, height: "50%", width: `${tPct}%`, background: "linear-gradient(90deg, #991b1b, #dc2626)", transition: "width 0.8s ease" }} />
-        <div style={{ position: "absolute", bottom: 0, left: 0, height: "50%", width: `${gPct}%`, background: "linear-gradient(90deg, #166534, #22c55e)", transition: "width 0.8s ease" }} />
-        <div style={{ position: "absolute", right: 8, top: 1, fontSize: 8, color: "#f87171", fontFamily: "monospace" }}>{traditional} {unit}</div>
-        <div style={{ position: "absolute", right: 8, bottom: 1, fontSize: 8, color: "#4ade80", fontFamily: "monospace" }}>{green} {unit}</div>
-      </div>
-    </div>
-  );
-}
-
-function NodeInspector({ node, scenario }) {
-  if (!node) return null;
-  const isMil = scenario === "military";
-  const entries = Object.entries(node).filter(([k]) => !["id", "x", "y", "icon", "type", "label"].includes(k));
-  return (
-    <div style={{ background: isMil ? "#0a0f08ee" : "#0a1a12ee", border: `1px solid ${isMil ? "#3a4a2a" : "#1a4a2e"}`, borderRadius: 10, padding: 14, marginTop: 12 }}>
-      <div style={{ fontSize: 13, fontWeight: 900, color: isMil ? "#8aa878" : "#6ee7b7", marginBottom: 10, fontFamily: "monospace" }}>
-        {node.icon} {node.label} — INTEL
-      </div>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-        {entries.map(([k, v]) => (
-          <div key={k} style={{ display: "flex", justifyContent: "space-between", padding: "4px 8px", background: isMil ? "#0f150a" : "#051a10", borderRadius: 4, border: `1px solid ${isMil ? "#1a2a1a" : "#0a2a1a"}` }}>
-            <span style={{ fontSize: 9, color: "#5a7a5a", fontFamily: "monospace", textTransform: "uppercase" }}>{k.replace(/_/g, " ")}</span>
-            <span style={{ fontSize: 10, color: k === "status" ? (statusColors[v] || "#94a3b8") : k === "threat" ? (riskColors[v] || "#94a3b8") : isMil ? "#b0c4a8" : "#6ee7b7", fontWeight: 700, fontFamily: "monospace" }}>{String(v)}</span>
-          </div>
-        ))}
+      <div style={{ height: 24, background: "#0a0e08", borderRadius: 5, overflow: "hidden", border: "1px solid #1a2a14", position: "relative" }}>
+        <div style={{ position: "absolute", top: 0, left: 0, height: "50%", width: `${Math.min((trad / max) * 100, 100)}%`, background: "linear-gradient(90deg,#7f1d1d,#dc2626)", transition: "width 0.6s" }} />
+        <div style={{ position: "absolute", bottom: 0, left: 0, height: "50%", width: `${Math.min((green / max) * 100, 100)}%`, background: "linear-gradient(90deg,#14532d,#22c55e)", transition: "width 0.6s" }} />
+        <span style={{ position: "absolute", right: 6, top: 0, fontSize: 7, color: "#ef4444", fontFamily: "monospace", lineHeight: "12px" }}>{trad.toFixed(0)} {unit}</span>
+        <span style={{ position: "absolute", right: 6, bottom: 0, fontSize: 7, color: "#4ade80", fontFamily: "monospace", lineHeight: "12px" }}>{green.toFixed(0)} {unit}</span>
       </div>
     </div>
   );
 }
 
-function AIPanel({ routes, scenario, variables }) {
-  const [optimizing, setOptimizing] = useState(false);
-  const [result, setResult] = useState(null);
+function Slider({ label, icon, value, min, max, step, color, display, onChange }) {
+  return (
+    <div style={{ marginBottom: 10 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 3 }}>
+        <span style={{ fontSize: 9, color: "#4a5a3a", fontFamily: "monospace" }}>{icon} {label}</span>
+        <span style={{ fontSize: 10, fontWeight: 800, color, fontFamily: "monospace" }}>{display || value}</span>
+      </div>
+      <input type="range" min={min} max={max} step={step} value={value} onChange={e => onChange(parseFloat(e.target.value))}
+        style={{ width: "100%", accentColor: color, height: 4 }} />
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════
+   AI ANALYSIS ENGINE
+   ═══════════════════════════════════════════ */
+function AIEngine({ computed, scenario, vars, totals }) {
+  const [running, setRunning] = useState(false);
   const [phase, setPhase] = useState("");
+  const [report, setReport] = useState(null);
 
-  const runOptimization = () => {
-    setOptimizing(true); setResult(null);
-    const phases = ["Analiză topografică...", "Calcul rute alternative...", "Evaluare riscuri...", "Optimizare multi-obiectiv...", "Generare raport..."];
+  const run = () => {
+    setRunning(true); setReport(null);
+    const phases = scenario === "military"
+      ? ["Scanare amenințări...", "Analiză topografică...", "Calcul rute alternative...", "Evaluare risc convoi...", "Optimizare multi-obiectiv...", "Simulare Monte Carlo (1000 iterații)...", "Generare raport operativ..."]
+      : ["Analiză rețea solară...", "Calcul autonomie flotă EV...", "Optimizare rute electrice...", "Simulare cerere/ofertă...", "Calcul impact carbon...", "Generare raport sustenabilitate..."];
     let i = 0;
-    const iv = setInterval(() => { setPhase(phases[i] || ""); i++; if (i > phases.length) clearInterval(iv); }, 500);
+    const iv = setInterval(() => { setPhase(phases[i] || "Finalizare..."); i++; if (i > phases.length) clearInterval(iv); }, 450);
 
     setTimeout(() => {
       clearInterval(iv);
-      const totalDist = routes.reduce((s, r) => s + r.distance, 0);
-      const totalCO2T = routes.reduce((s, r) => s + r.co2Traditional, 0) * variables.loadMultiplier;
-      const totalCO2G = routes.reduce((s, r) => s + r.co2Green, 0) * variables.loadMultiplier;
-      const totalFuelT = routes.reduce((s, r) => s + r.fuel, 0) * variables.loadMultiplier;
-      const totalFuelG = routes.reduce((s, r) => s + r.fuelGreen, 0) * variables.loadMultiplier;
-      const weatherPenalty = 1 + variables.weather * 0.05;
-      const threatPenalty = 1 + variables.threatLevel * 0.1;
-      const terrainPenalty = 1 + variables.terrain * 0.03;
-      const optimFactor = scenario === "military" ? 0.85 / (weatherPenalty * terrainPenalty) : 0.78;
-      const riskFactor = scenario === "military" ? threatPenalty : 1;
+      const defcon = DEFCON[vars.threatLevel];
+      const weather = WEATHER_DATA[vars.weather];
+      const terrain = TERRAIN_DATA[vars.terrain];
 
-      setResult({
-        optimizedDist: Math.round(totalDist * optimFactor),
-        co2Saved: Math.round(totalCO2T - totalCO2G * optimFactor),
-        fuelSaved: Math.round(totalFuelT - totalFuelG * optimFactor),
-        co2Pct: Math.round(((totalCO2T - totalCO2G * optimFactor) / totalCO2T) * 100),
-        timeSaved: (routes.reduce((s, r) => s + r.time, 0) * (1 - optimFactor) / riskFactor).toFixed(1),
-        reliabilityAvg: Math.round(routes.reduce((s, r) => s + r.reliability, 0) / routes.length),
-        costReduction: scenario === "civilian" ? Math.round(routes.reduce((s, r) => s + (r.cost_per_km || 0) * r.distance, 0) * 0.3) : null,
-        tips: scenario === "military" ? [
-          `Meteorologie ${WEATHER_CONDITIONS[variables.weather]}: ${variables.weather >= 3 ? "redirecționare convoi pe ruta alternativă" : "condiții favorabile deplasare"}`,
-          `Nivel amenințare ${THREAT_LEVELS[variables.threatLevel].split(" - ")[1]}: ${variables.threatLevel >= 3 ? "activare escortă blindată obligatorie" : "proceduri standard"}`,
-          `Teren ${TERRAIN_TYPES[variables.terrain]}: ajustare viteză medie și consum`,
-          "Consolidare transport feroviar pe distanțe > 200 km — reducere 73% CO₂",
-          "Convoaie combinate: reducere curse goale cu 40%",
-          variables.threatLevel >= 3 ? "⚠️ RECOMANDARE: Activare transport aerian pentru segmentele critice" : "Camioane hibride Euro 6 pe segmentul tactic",
-        ] : [
-          "Rute 100% electrice — zero emisii directe pe tot lanțul",
-          `Eficiență sortare AI: ${98.5}% — reducere erori livrare`,
-          "Cargo bike electric pe last-mile: cost 0.1€/km vs 0.6€/km camion",
-          "Panouri solare pe depozit: auto-suficiență energetică 85%",
-          "Lockere zonale: reducere 60% din livrări eșuate",
-          "Software predictiv: optimizare stocuri în timp real",
-        ],
-      });
-      setOptimizing(false);
-    }, 3000);
+      const bottleneck = computed.reduce((worst, r) => r.reliability < worst.reliability ? r : worst, computed[0]);
+      const slowest = computed.reduce((worst, r) => r.effectiveSpeedGreen < worst.effectiveSpeedGreen ? r : worst, computed[0]);
+      const mostCO2 = computed.reduce((worst, r) => r.co2Green > worst.co2Green ? r : worst, computed[0]);
+      const criticalRoutes = computed.filter(r => r.reliability < 60);
+
+      const warnings = [];
+      if (!weather.airOps && scenario === "military") warnings.push(`⛔ OPERAȚII AERIENE INTERZISE — ${weather.name}. Punte aeriană indisponibilă.`);
+      if (defcon.escort) warnings.push(`🛡️ ESCORTĂ BLINDATĂ OBLIGATORIE pe ${computed.filter(r => r.escortRequired).length} rute.`);
+      if (vars.weather >= 4) warnings.push(`🌧️ Condiții meteo severe: viteză redusă ${Math.round(weather.speedFactor * 100)}%, consum crescut +${Math.round((weather.fuelFactor - 1) * 100)}%.`);
+      if (terrain.speedFactor < 0.7) warnings.push(`🏔️ Teren ${terrain.name}: viteză limitată la ${Math.round(terrain.speedFactor * 100)}% din nominal.`);
+      if (bottleneck.reliability < 50) warnings.push(`⚠️ Ruta "${bottleneck.label}" are fiabilitate critică: ${bottleneck.reliability}%.`);
+
+      const recommendations = [];
+      if (scenario === "military") {
+        recommendations.push(`Ruta cu cel mai mare CO₂: "${mostCO2.label}" (${mostCO2.co2Green} kg). ${mostCO2.vehicleGreenData.isElectric ? "Optimizare posibilă prin consolidare." : "Înlocuire cu vehicul hibrid ar reduce cu ~45%."}`);
+        recommendations.push(`Bottleneck: "${bottleneck.label}" — fiabilitate ${bottleneck.reliability}%. Recomandare: rută alternativă sau escortă suplimentară.`);
+        recommendations.push(`Ruta cea mai lentă: "${slowest.label}" la ${slowest.effectiveSpeedGreen} km/h. Factor teren: ${terrain.name} (${Math.round(terrain.speedFactor * 100)}%).`);
+        if (vars.threatLevel >= 3) recommendations.push("Recomandare: relocare depozit mobil la min. 15km de zona de amenințare.");
+        if (vars.loadTons > 50) recommendations.push(`Încărcătură ${vars.loadTons}t depășește capacitatea optimă. Recomandare: 2 convoaie a câte ${Math.round(vars.loadTons / 2)}t.`);
+        recommendations.push(`Consum total convoi: ${totals.fuelG.toFixed(0)}L green vs ${totals.fuelT.toFixed(0)}L tradițional. Economie: ${(totals.fuelT - totals.fuelG).toFixed(0)}L (${Math.round(((totals.fuelT - totals.fuelG) / totals.fuelT) * 100)}%).`);
+        if (criticalRoutes.length > 0) recommendations.push(`${criticalRoutes.length} rute cu fiabilitate sub 60%. Evaluare imediată necesară.`);
+      } else {
+        const solarOutput = Math.round(3200 * weather.solarEff);
+        const energyNeeded = Math.round(computed.reduce((s, r) => s + r.dist * 1.2, 0));
+        const selfSufficient = solarOutput > energyNeeded;
+        recommendations.push(`Producție solară estimată: ${solarOutput} kWh (eficiență ${Math.round(weather.solarEff * 100)}% — ${weather.name}).`);
+        recommendations.push(`Necesar energetic flotă: ~${energyNeeded} kWh. ${selfSufficient ? "✅ Auto-suficiență solară asigurată." : "⚠️ Deficit solar — necesară energie din grid."}`);
+        recommendations.push(`Grid carbon intensity: ${vars.gridCarbonIntensity}g CO₂/kWh. Emisii indirecte totale: ${totals.co2G.toFixed(1)} kg.`);
+        const chargingStops = computed.filter(r => r.needsCharging);
+        if (chargingStops.length > 0) recommendations.push(`${chargingStops.length} rute necesită oprire reîncărcare: ${chargingStops.map(r => r.label).join(", ")}.`);
+        recommendations.push(`Cost total green: ${totals.costG.toFixed(0)}€ vs tradițional: ${totals.costT.toFixed(0)}€. Economie: ${(totals.costT - totals.costG).toFixed(0)}€ (${Math.round(((totals.costT - totals.costG) / totals.costT) * 100)}%).`);
+        recommendations.push(`Cargo bike pe last-mile: cost 0.08€/km vs 0.55€/km camion electric. Ideal pentru comenzi sub 150kg.`);
+      }
+
+      setReport({ warnings, recommendations, bottleneck: bottleneck.label, criticalCount: criticalRoutes.length });
+      setRunning(false);
+    }, phases.length * 450 + 800);
   };
 
   const isMil = scenario === "military";
+  const borderC = isMil ? "#2a3a1a" : "#0a3a20";
   return (
-    <div style={{ background: isMil ? "#0a0f08ee" : "#051a10ee", border: `1px solid ${isMil ? "#3a4a2a" : "#1a4a2e"}`, borderRadius: 12, padding: 20, marginTop: 16 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-        <span style={{ fontSize: 18 }}>🤖</span>
-        <span style={{ fontSize: 14, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", letterSpacing: "0.08em", fontFamily: "monospace" }}>
-          {isMil ? "TACTICAL AI OPTIMIZER" : "GREEN AI OPTIMIZER"}
-        </span>
+    <div style={{ background: isMil ? "#0a0e08ee" : "#041510ee", border: `1px solid ${borderC}`, borderRadius: 10, padding: 18, marginTop: 14 }}>
+      <div style={{ fontSize: 13, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 10, fontFamily: "monospace", letterSpacing: "0.06em" }}>
+        🤖 {isMil ? "TACTICAL AI — ANALIZĂ OPERATIVĂ" : "GREEN AI — ANALIZĂ SUSTENABILITATE"}
       </div>
-      <p style={{ fontSize: 11, color: "#5a7a5a", marginBottom: 14, lineHeight: 1.5, fontFamily: "monospace" }}>
-        {isMil
-          ? "Analiză multi-variabilă: teren, meteo, amenințări, capacitate. Generare rute optimizate cu minimizare risc și consum."
-          : "Optimizare lanț logistic verde: rute electrice, sortare AI, predictive stocking, minimizare cost și emisii."}
-      </p>
-      <button onClick={runOptimization} disabled={optimizing} style={{
-        background: optimizing ? "#1a2a1a" : isMil ? "linear-gradient(135deg, #2a3a1a, #4a5a3a)" : "linear-gradient(135deg, #0a3a1a, #1a5a3a)",
-        color: isMil ? "#b0c4a8" : "#6ee7b7", border: `1px solid ${isMil ? "#4a5a3a" : "#2a5a3a"}`,
-        borderRadius: 8, padding: "12px 24px", fontSize: 12, fontWeight: 800, cursor: optimizing ? "wait" : "pointer",
-        width: "100%", fontFamily: "monospace", letterSpacing: "0.05em",
+      <button onClick={run} disabled={running} style={{
+        background: running ? "#1a2a14" : isMil ? "linear-gradient(135deg,#1a2a10,#3a4a2a)" : "linear-gradient(135deg,#0a2a14,#1a4a2a)",
+        color: isMil ? "#b0c4a8" : "#6ee7b7", border: `1px solid ${isMil ? "#3a4a2a" : "#1a5a30"}`,
+        borderRadius: 6, padding: "12px 20px", fontSize: 11, fontWeight: 800, cursor: running ? "wait" : "pointer",
+        width: "100%", fontFamily: "monospace", letterSpacing: "0.04em",
       }}>
-        {optimizing ? `⏳ ${phase}` : "▶ RULEAZĂ OPTIMIZARE AI"}
+        {running ? `⏳ ${phase}` : "▶ RULEAZĂ ANALIZĂ COMPLETĂ"}
       </button>
 
-      {result && (
-        <div style={{ marginTop: 16 }}>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
-            <StatCard icon="📍" label="Distanță Opt." value={result.optimizedDist} unit="km" color={isMil ? "#8aa878" : "#22c55e"} />
-            <StatCard icon="🌿" label="CO₂ Salvat" value={result.co2Saved} unit="kg" color="#22c55e" sub={`-${result.co2Pct}%`} />
-            <StatCard icon="⛽" label="Combustibil" value={result.fuelSaved} unit="L" color="#f59e0b" />
-            <StatCard icon="⏱️" label="Timp Salvat" value={result.timeSaved} unit="h" color="#60a5fa" />
-            <StatCard icon="📊" label="Fiabilitate" value={result.reliabilityAvg} unit="%" color="#a78bfa" />
-            {result.costReduction && <StatCard icon="💰" label="Cost Redus" value={result.costReduction} unit="€" color="#fbbf24" />}
-          </div>
-          <div style={{ background: isMil ? "#0f150a" : "#051a10", borderRadius: 8, padding: 14, border: `1px solid ${isMil ? "#1a2a1a" : "#0a2a1a"}` }}>
-            <div style={{ fontSize: 11, fontWeight: 800, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 8, fontFamily: "monospace" }}>📋 RAPORT OPTIMIZARE:</div>
-            {result.tips.map((t, i) => (
-              <div key={i} style={{ fontSize: 10.5, color: "#8a9a8a", padding: "5px 0", borderBottom: i < result.tips.length - 1 ? `1px solid ${isMil ? "#1a2a1a" : "#0a2a1a"}` : "none", display: "flex", gap: 8, alignItems: "flex-start", fontFamily: "monospace" }}>
-                <span style={{ color: "#22c55e", fontWeight: 800 }}>▸</span> {t}
-              </div>
-            ))}
-          </div>
+      {report && <div style={{ marginTop: 14 }}>
+        {report.warnings.length > 0 && <div style={{ background: "#1a0a0a", border: "1px solid #3a1a1a", borderRadius: 6, padding: 12, marginBottom: 10 }}>
+          <div style={{ fontSize: 10, fontWeight: 800, color: "#ef4444", marginBottom: 6, fontFamily: "monospace" }}>⚠️ ALERTE OPERAȚIONALE ({report.warnings.length})</div>
+          {report.warnings.map((w, i) => <div key={i} style={{ fontSize: 9.5, color: "#f87171", padding: "4px 0", fontFamily: "monospace", borderBottom: i < report.warnings.length - 1 ? "1px solid #2a1a1a" : "none" }}>{w}</div>)}
+        </div>}
+        <div style={{ background: isMil ? "#0e1208" : "#051a10", border: `1px solid ${borderC}`, borderRadius: 6, padding: 12 }}>
+          <div style={{ fontSize: 10, fontWeight: 800, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 6, fontFamily: "monospace" }}>📋 RECOMANDĂRI AI ({report.recommendations.length})</div>
+          {report.recommendations.map((r, i) => (
+            <div key={i} style={{ fontSize: 9.5, color: "#7a9a6a", padding: "5px 0", fontFamily: "monospace", lineHeight: 1.5, borderBottom: i < report.recommendations.length - 1 ? `1px solid ${borderC}` : "none" }}>
+              <span style={{ color: "#4ade80", fontWeight: 800 }}>▸</span> {r}
+            </div>
+          ))}
         </div>
-      )}
+      </div>}
     </div>
   );
 }
 
 /* ═══════════════════════════════════════════
-   MAIN APP
+   MAIN APPLICATION
    ═══════════════════════════════════════════ */
-export default function GreenLogisticsSimulator() {
+export default function App() {
   const [scenario, setScenario] = useState("military");
-  const [activeRoute, setActiveRoute] = useState(0);
-  const [heliActive, setHeliActive] = useState(false);
-  const [selectedNode, setSelectedNode] = useState(null);
-  const [variables, setVariables] = useState({
-    loadMultiplier: 1, threatLevel: 2, weather: 0, terrain: 0, speed: 100, convoy_size: 3, priority: "standard",
+  const [active, setActive] = useState(0);
+  const [heli, setHeli] = useState(false);
+  const [vars, setVars] = useState({
+    speed: 70, loadTons: 25, threatLevel: 2, weather: 0, terrain: 0, convoySize: 3, gridCarbonIntensity: 0.35,
   });
   const [clock, setClock] = useState(new Date());
-
   useEffect(() => { const t = setInterval(() => setClock(new Date()), 1000); return () => clearInterval(t); }, []);
 
+  const setVar = useCallback((k, v) => setVars(p => ({ ...p, [k]: v })), []);
   const isMil = scenario === "military";
-  const nodes = isMil ? MILITARY_NODES : CIVILIAN_NODES;
-  const routes = isMil ? MILITARY_ROUTES : CIVILIAN_ROUTES;
+  const nodes = isMil ? MIL_NODES : CIV_NODES;
+  const rawRoutes = isMil ? MILITARY_ROUTES_RAW : CIVILIAN_ROUTES_RAW;
+
+  const computed = useMemo(() => rawRoutes.map(r => computeRoute(r, vars, DEFCON, WEATHER_DATA, TERRAIN_DATA)), [rawRoutes, vars]);
 
   const totals = useMemo(() => {
-    const m = variables.loadMultiplier;
-    return {
-      co2T: Math.round(routes.reduce((s, r) => s + r.co2Traditional, 0) * m),
-      co2G: Math.round(routes.reduce((s, r) => s + r.co2Green, 0) * m),
-      fuelT: Math.round(routes.reduce((s, r) => s + r.fuel, 0) * m),
-      fuelG: Math.round(routes.reduce((s, r) => s + r.fuelGreen, 0) * m),
-      dist: routes.reduce((s, r) => s + r.distance, 0),
-      time: routes.reduce((s, r) => s + r.time, 0).toFixed(1),
-      reliability: Math.round(routes.reduce((s, r) => s + r.reliability, 0) / routes.length),
-    };
-  }, [routes, variables.loadMultiplier]);
+    const co2G = computed.reduce((s, r) => s + r.co2Green, 0);
+    const co2T = computed.reduce((s, r) => s + r.co2Trad, 0);
+    const fuelG = computed.reduce((s, r) => s + r.fuelGreen, 0);
+    const fuelT = computed.reduce((s, r) => s + r.fuelTrad, 0);
+    const timeG = computed.reduce((s, r) => s + r.timeGreen, 0);
+    const timeT = computed.reduce((s, r) => s + r.timeTrad, 0);
+    const costG = computed.reduce((s, r) => s + +r.costGreen, 0);
+    const costT = computed.reduce((s, r) => s + +r.costTrad, 0);
+    const dist = computed.reduce((s, r) => s + r.dist, 0);
+    const relAvg = Math.round(computed.reduce((s, r) => s + r.reliability, 0) / computed.length);
+    return { co2G, co2T, fuelG, fuelT, timeG, timeT, costG, costT, dist, relAvg };
+  }, [computed]);
 
-  const bgStyle = isMil
-    ? { background: "linear-gradient(180deg, #0a0f08 0%, #0f150a 50%, #0a0d06 100%)" }
-    : { background: "linear-gradient(180deg, #051a10 0%, #0a1a12 50%, #051510 100%)" };
+  const bg = isMil ? { background: "#0a0e08" } : { background: "#041510" };
 
   return (
-    <div style={{ fontFamily: "'Courier New', 'Fira Code', monospace", color: "#b0c4a8", minHeight: "100vh", padding: "20px 16px", transition: "background 0.6s", ...bgStyle }}>
-      <CamoPattern />
+    <div style={{ fontFamily: "'Courier New', monospace", color: "#8a9a7a", minHeight: "100vh", padding: "16px 14px", transition: "background 0.5s", ...bg }}>
+      <Patterns />
 
-      {/* === HEADER === */}
-      <div style={{ textAlign: "center", marginBottom: 24, borderBottom: `1px solid ${isMil ? "#2a3a1a" : "#1a3a2a"}`, paddingBottom: 16 }}>
-        <div style={{ fontSize: 9, letterSpacing: "0.3em", color: isMil ? "#4a5a3a" : "#2a5a3a", textTransform: "uppercase", marginBottom: 4 }}>
-          {isMil ? "█ CLASIFICAT — TACTICAL LOGISTICS COMMAND █" : "☀ SUSTAINABLE LOGISTICS PLATFORM ☀"}
+      {/* HEADER */}
+      <div style={{ textAlign: "center", marginBottom: 18, borderBottom: `1px solid ${isMil ? "#1a2a14" : "#0a3a20"}`, paddingBottom: 12 }}>
+        <div style={{ fontSize: 8, letterSpacing: "0.35em", color: isMil ? "#3a4a2a" : "#1a5a30", marginBottom: 2 }}>
+          {isMil ? "█ CLASIFICAT — TACTICAL LOGISTICS COMMAND SYSTEM █" : "☀ SUSTAINABLE GREEN LOGISTICS PLATFORM ☀"}
         </div>
-        <h1 style={{ fontSize: 28, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", margin: "4px 0", letterSpacing: "0.05em" }}>
-          {isMil ? "⚔ GREEN LOGISTICS — MOD MILITAR" : "🌿 GREEN LOGISTICS — MOD CIVIL"}
+        <h1 style={{ fontSize: 24, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", margin: "2px 0", letterSpacing: "0.04em" }}>
+          GREEN LOGISTICS SIMULATOR v3
         </h1>
-        <div style={{ fontSize: 10, color: isMil ? "#3a4a2a" : "#1a4a2e" }}>
-          Apostol A. · Ciofîrdel C. · Giurgică T.M. — Academia Forțelor Terestre "Nicolae Bălcescu", Sibiu
-        </div>
-        <div style={{ fontSize: 10, color: isMil ? "#2a3a1a" : "#0a3a1a", marginTop: 2 }}>
-          {clock.toLocaleTimeString()} | {clock.toLocaleDateString("ro-RO")}
+        <div style={{ fontSize: 9, color: isMil ? "#2a3a1a" : "#0a3a1a" }}>
+          Apostol · Ciofîrdel · Giurgică | Academia "Nicolae Bălcescu" Sibiu | {clock.toLocaleTimeString()} {clock.toLocaleDateString("ro-RO")}
         </div>
       </div>
 
-      {/* === SCENARIO TOGGLE === */}
-      <div style={{ display: "flex", gap: 0, maxWidth: 500, marginInline: "auto", marginBottom: 20, borderRadius: 8, overflow: "hidden", border: `2px solid ${isMil ? "#3a4a2a" : "#1a4a2e"}` }}>
-        {[
-          { key: "military", label: "⚔ OPERAȚIUNI MILITARE", c: "#8aa878" },
-          { key: "civilian", label: "☀ LOGISTICĂ CIVILĂ", c: "#22c55e" },
-        ].map(s => (
-          <button key={s.key}
-            onClick={() => { setScenario(s.key); setActiveRoute(0); setHeliActive(false); setSelectedNode(null); }}
-            style={{
-              flex: 1, padding: "14px 0", fontSize: 11, fontWeight: 900, border: "none", cursor: "pointer",
-              background: scenario === s.key ? (s.key === "military" ? "#1a2a14" : "#0a2a18") : "#0a0f08",
-              color: scenario === s.key ? s.c : "#3a4a3a", letterSpacing: "0.06em", fontFamily: "monospace",
-              borderBottom: scenario === s.key ? `3px solid ${s.c}` : "3px solid transparent", transition: "all 0.3s",
-            }}
-          >
-            {s.label}
-          </button>
+      {/* TOGGLE */}
+      <div style={{ display: "flex", maxWidth: 480, marginInline: "auto", marginBottom: 14, borderRadius: 6, overflow: "hidden", border: `2px solid ${isMil ? "#2a3a1a" : "#0a3a20"}` }}>
+        {[{ k: "military", l: "⚔ MOD MILITAR — PACE / RĂZBOI" }, { k: "civilian", l: "☀ MOD CIVIL — GREEN LOGISTICS" }].map(s => (
+          <button key={s.k} onClick={() => { setScenario(s.k); setActive(0); setHeli(false); }} style={{
+            flex: 1, padding: "12px 0", fontSize: 10, fontWeight: 900, border: "none", cursor: "pointer",
+            background: scenario === s.k ? (s.k === "military" ? "#141a10" : "#081a12") : "#080c06",
+            color: scenario === s.k ? (s.k === "military" ? "#8aa878" : "#22c55e") : "#2a3a2a",
+            borderBottom: scenario === s.k ? `3px solid ${s.k === "military" ? "#8aa878" : "#22c55e"}` : "none",
+            fontFamily: "monospace", letterSpacing: "0.05em", transition: "all 0.3s",
+          }}>{s.l}</button>
         ))}
       </div>
 
-      {/* === QUICK STATS BAR === */}
-      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
-        <StatCard icon="📍" label="Distanță Totală" value={totals.dist} unit="km" color={isMil ? "#8aa878" : "#22c55e"} />
-        <StatCard icon="🌿" label="CO₂ Green" value={totals.co2G} unit="kg" color="#22c55e" sub={`vs ${totals.co2T} kg tradițional`} />
-        <StatCard icon="⛽" label="Combustibil" value={totals.fuelG} unit="L" color="#f59e0b" sub={totals.fuelG === 0 ? "100% ELECTRIC" : `vs ${totals.fuelT} L trad.`} />
-        <StatCard icon="⏱️" label="Timp Total" value={totals.time} unit="h" color="#60a5fa" />
-        <StatCard icon="📊" label="Fiabilitate" value={totals.reliability} unit="%" color="#a78bfa" />
+      {/* STATS */}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 12 }}>
+        <Stat icon="📍" label="Distanță" value={totals.dist} unit="km" color={isMil ? "#8aa878" : "#22c55e"} />
+        <Stat icon="⏱" label="Timp Green" value={totals.timeG.toFixed(1)} unit="h" color="#60a5fa" sub={`vs ${totals.timeT.toFixed(1)}h trad.`} />
+        <Stat icon="🌿" label="CO₂ Green" value={totals.co2G.toFixed(0)} unit="kg" color="#22c55e" sub={`vs ${totals.co2T.toFixed(0)}kg trad.`} />
+        <Stat icon="⛽" label="Combustibil" value={totals.fuelG.toFixed(0)} unit="L" color="#f59e0b" sub={totals.fuelG < 1 ? "ZERO FOSSIL" : `vs ${totals.fuelT.toFixed(0)}L trad.`} />
+        <Stat icon="💰" label="Cost" value={totals.costG.toFixed(0)} unit="€" color="#fbbf24" sub={`vs ${totals.costT.toFixed(0)}€ trad.`} />
+        <Stat icon="📊" label="Fiabilitate" value={totals.relAvg} unit="%" color={totals.relAvg > 70 ? "#22c55e" : totals.relAvg > 50 ? "#f59e0b" : "#ef4444"} />
       </div>
 
-      {/* === TACTICAL MAP === */}
-      <div style={{ background: isMil ? "#0a0f08" : "#051a10", border: `2px solid ${isMil ? "#2a3a1a" : "#1a3a2a"}`, borderRadius: 12, padding: "0", marginBottom: 16, overflow: "hidden" }}>
-        {isMil ? (
-          <MilitaryMap nodes={nodes} routes={routes} threats={MILITARY_THREATS} activeRoute={activeRoute}
-            onRouteClick={setActiveRoute} heliActive={heliActive} threatLevel={variables.threatLevel} weather={variables.weather} />
-        ) : (
-          <CivilianMap nodes={nodes} routes={routes} activeRoute={activeRoute} onRouteClick={setActiveRoute} />
-        )}
+      {/* MAP */}
+      <div style={{ border: `2px solid ${isMil ? "#1a2a14" : "#0a3a20"}`, borderRadius: 10, overflow: "hidden", marginBottom: 12 }}>
+        {isMil
+          ? <TacticalMap nodes={nodes} computedRoutes={computed} threats={THREATS} active={active} onRoute={setActive} heliActive={heli} vars={vars} />
+          : <GreenMap nodes={nodes} computedRoutes={computed} active={active} onRoute={setActive} vars={vars} />}
       </div>
 
-      {/* === CONTROLS === */}
-      <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginBottom: 16 }}>
-        {/* Heli button for military */}
-        {isMil && (
-          <button onClick={() => setHeliActive(!heliActive)} style={{
-            background: heliActive ? "#3a1a1a" : "#1a2a14", border: `1px solid ${heliActive ? "#ef4444" : "#3a4a2a"}`,
-            color: heliActive ? "#f87171" : "#5a7a5a", borderRadius: 8, padding: "10px 18px", fontSize: 11,
-            fontWeight: 800, cursor: "pointer", fontFamily: "monospace", letterSpacing: "0.04em",
-          }}>
-            🚁 {heliActive ? "ANULEAZĂ MEDEVAC" : "SOLICITĂ MEDEVAC / RESUPPLY"}
-          </button>
-        )}
+      {/* CONTROLS */}
+      {isMil && <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+        <button onClick={() => setHeli(!heli)} style={{
+          background: heli ? "#2a0a0a" : "#141a10", border: `1px solid ${heli ? "#ef4444" : "#2a3a1a"}`,
+          color: heli ? "#f87171" : "#5a7a4a", borderRadius: 6, padding: "8px 16px", fontSize: 10,
+          fontWeight: 800, cursor: "pointer", fontFamily: "monospace",
+        }}>
+          🚁 {heli ? "ANULEAZĂ CASEVAC" : "SOLICITĂ CASEVAC"} {!WEATHER_DATA[vars.weather].airOps && "(BLOCAT — METEO)"}
+        </button>
+      </div>}
 
-        {/* Node inspection buttons */}
-        <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-          {nodes.slice(0, 6).map(n => (
-            <button key={n.id} onClick={() => setSelectedNode(selectedNode?.id === n.id ? null : n)} style={{
-              background: selectedNode?.id === n.id ? (isMil ? "#1a2a14" : "#0a2a18") : "transparent",
-              border: `1px solid ${isMil ? "#2a3a1a" : "#1a3a2a"}`, color: isMil ? "#5a7a5a" : "#3a7a5a",
-              borderRadius: 6, padding: "6px 10px", fontSize: 10, cursor: "pointer", fontFamily: "monospace",
-            }}>
-              {n.icon}
-            </button>
-          ))}
+      {/* ACTIVE ROUTE */}
+      {computed[active] && (() => {
+        const r = computed[active];
+        return <div style={{ background: isMil ? "#0e1208ee" : "#051a10ee", borderRadius: 8, padding: 14, marginBottom: 12, border: `1px solid ${MODE_COLORS[r.mode]}25` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: MODE_COLORS[r.mode], boxShadow: `0 0 8px ${MODE_COLORS[r.mode]}` }} />
+            <span style={{ fontSize: 12, fontWeight: 900, color: MODE_COLORS[r.mode], fontFamily: "monospace" }}>{r.vehicleGreenData.emoji} {r.label}</span>
+            <span style={{ marginLeft: "auto", fontSize: 9, color: "#3a4a2a", fontFamily: "monospace" }}>SEG {active + 1}/{computed.length}</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(120px, 1fr))", gap: 6 }}>
+            <Stat icon="📍" label="Distanță" value={r.dist} unit="km" color="#94a3b8" />
+            <Stat icon="🚀" label="Viteză Ef." value={r.effectiveSpeedGreen} unit="km/h" color="#60a5fa" sub={`Trad: ${r.effectiveSpeedTrad} km/h`} />
+            <Stat icon="⏱" label="Timp" value={r.timeGreen} unit="h" color="#60a5fa" sub={`Trad: ${r.timeTrad}h`} />
+            <Stat icon="🌿" label="CO₂" value={r.co2Green} unit="kg" color="#22c55e" sub={`Trad: ${r.co2Trad}kg`} />
+            <Stat icon="⛽" label="Combustibil" value={r.fuelGreen} unit="L" color="#f59e0b" sub={r.fuelGreen < 0.1 ? "ELECTRIC" : `Trad: ${r.fuelTrad}L`} />
+            <Stat icon="💰" label="Cost" value={r.costGreen} unit="€" color="#fbbf24" sub={`Trad: ${r.costTrad}€`} />
+            <Stat icon="📊" label="Fiabilitate" value={r.reliability} unit="%" color={r.reliability > 70 ? "#22c55e" : r.reliability > 50 ? "#f59e0b" : "#ef4444"} />
+            <Stat icon="⚠️" label="P(accident)" value={r.accidentProb} unit="%" color={r.accidentProb > 15 ? "#ef4444" : r.accidentProb > 8 ? "#f59e0b" : "#22c55e"} />
+            {r.escortRequired && <Stat icon="🛡️" label="Escortă" value="DA" unit="" color="#ef4444" />}
+            {r.needsCharging && <Stat icon="⚡" label="Reîncărcare" value="NECESARĂ" unit="" color="#fbbf24" />}
+          </div>
+        </div>;
+      })()}
+
+      {/* VARIABLES */}
+      <div style={{ background: isMil ? "#0e1208ee" : "#051a10ee", border: `1px solid ${isMil ? "#1a2a14" : "#0a3a20"}`, borderRadius: 10, padding: 16, marginBottom: 12 }}>
+        <div style={{ fontSize: 11, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 12, fontFamily: "monospace", letterSpacing: "0.06em" }}>
+          ⚙ PARAMETRI SIMULARE — Fiecare variabilă afectează tot sistemul
         </div>
-      </div>
-
-      {/* === NODE INSPECTOR === */}
-      {selectedNode && <NodeInspector node={selectedNode} scenario={scenario} />}
-
-      {/* === ACTIVE ROUTE DETAIL === */}
-      {routes[activeRoute] && (
-        <div style={{ background: isMil ? "#0a0f08ee" : "#051a10ee", borderRadius: 10, padding: 16, marginBottom: 16, border: `1px solid ${modeColors[routes[activeRoute].mode]}33` }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
-            <div style={{ width: 10, height: 10, borderRadius: "50%", background: modeColors[routes[activeRoute].mode], boxShadow: `0 0 10px ${modeColors[routes[activeRoute].mode]}` }} />
-            <span style={{ fontSize: 13, fontWeight: 900, color: modeColors[routes[activeRoute].mode], fontFamily: "monospace" }}>
-              {routes[activeRoute].label}
-            </span>
-            <span style={{ fontSize: 10, color: "#3a4a3a", marginLeft: "auto", fontFamily: "monospace" }}>
-              SEGMENT {activeRoute + 1}/{routes.length}
-            </span>
-          </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <StatCard icon="📍" label="Distanță" value={routes[activeRoute].distance} unit="km" color="#94a3b8" />
-            <StatCard icon="🌿" label="CO₂ Green" value={Math.round(routes[activeRoute].co2Green * variables.loadMultiplier)} unit="kg" color="#22c55e"
-              sub={`vs. ${Math.round(routes[activeRoute].co2Traditional * variables.loadMultiplier)} kg trad.`} />
-            <StatCard icon="⏱️" label="Timp" value={routes[activeRoute].time} unit="h" color="#60a5fa" />
-            <StatCard icon="📊" label="Fiabilitate" value={routes[activeRoute].reliability} unit="%" color="#a78bfa" />
-            <StatCard icon="📦" label="Capacitate" value={routes[activeRoute].capacity} unit="t" color="#fbbf24" />
-            {routes[activeRoute].risk && <StatCard icon="⚠️" label="Risc" value={routes[activeRoute].risk.toUpperCase()} unit="" color={riskColors[routes[activeRoute].risk]} />}
-          </div>
-        </div>
-      )}
-
-      {/* === VARIABLES PANEL === */}
-      <div style={{
-        background: isMil ? "#0f150aee" : "#051a10ee", border: `1px solid ${isMil ? "#2a3a1a" : "#1a3a2a"}`,
-        borderRadius: 12, padding: 20, marginBottom: 16,
-      }}>
-        <div style={{ fontSize: 12, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 14, fontFamily: "monospace", letterSpacing: "0.08em" }}>
-          ⚙️ VARIABILE SIMULARE
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
-          {/* Load */}
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>📦 ÎNCĂRCĂTURĂ</span>
-              <span style={{ fontSize: 12, fontWeight: 800, color: "#60a5fa", fontFamily: "monospace" }}>{variables.loadMultiplier}x</span>
-            </div>
-            <input type="range" min="1" max="10" step="0.5" value={variables.loadMultiplier}
-              onChange={e => setVariables(v => ({ ...v, loadMultiplier: parseFloat(e.target.value) }))}
-              style={{ width: "100%", accentColor: "#60a5fa" }} />
-          </div>
-
-          {/* Threat (military only) / solar output */}
-          {isMil ? (
-            <div>
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>⚠️ NIVEL AMENINȚARE</span>
-                <span style={{ fontSize: 10, fontWeight: 800, color: riskColors[["minimal", "low", "medium", "high", "critical"][variables.threatLevel]], fontFamily: "monospace" }}>
-                  {THREAT_LEVELS[variables.threatLevel].split(" - ")[1]}
-                </span>
-              </div>
-              <input type="range" min="0" max="4" step="1" value={variables.threatLevel}
-                onChange={e => setVariables(v => ({ ...v, threatLevel: parseInt(e.target.value) }))}
-                style={{ width: "100%", accentColor: "#ef4444" }} />
-            </div>
-          ) : (
-            <div>
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>☀️ PRODUCȚIE SOLARĂ</span>
-                <span style={{ fontSize: 12, fontWeight: 800, color: "#fbbf24", fontFamily: "monospace" }}>{80 + variables.loadMultiplier * 4}%</span>
-              </div>
-              <input type="range" min="1" max="10" step="1" value={variables.loadMultiplier}
-                onChange={e => setVariables(v => ({ ...v, loadMultiplier: parseFloat(e.target.value) }))}
-                style={{ width: "100%", accentColor: "#fbbf24" }} />
-            </div>
-          )}
-
-          {/* Weather */}
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>🌦️ METEO</span>
-              <span style={{ fontSize: 10, fontWeight: 800, color: variables.weather >= 4 ? "#ef4444" : "#8aa878", fontFamily: "monospace" }}>
-                {WEATHER_CONDITIONS[variables.weather]}
-              </span>
-            </div>
-            <input type="range" min="0" max="6" step="1" value={variables.weather}
-              onChange={e => setVariables(v => ({ ...v, weather: parseInt(e.target.value) }))}
-              style={{ width: "100%", accentColor: "#60a5fa" }} />
-          </div>
-
-          {/* Terrain */}
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>🏔️ TEREN</span>
-              <span style={{ fontSize: 10, fontWeight: 800, color: "#8aa878", fontFamily: "monospace" }}>{TERRAIN_TYPES[variables.terrain]}</span>
-            </div>
-            <input type="range" min="0" max="5" step="1" value={variables.terrain}
-              onChange={e => setVariables(v => ({ ...v, terrain: parseInt(e.target.value) }))}
-              style={{ width: "100%", accentColor: "#22c55e" }} />
-          </div>
-
-          {/* Speed */}
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>🚛 VITEZĂ MEDIE</span>
-              <span style={{ fontSize: 12, fontWeight: 800, color: "#f59e0b", fontFamily: "monospace" }}>{variables.speed} km/h</span>
-            </div>
-            <input type="range" min="30" max="120" step="10" value={variables.speed}
-              onChange={e => setVariables(v => ({ ...v, speed: parseInt(e.target.value) }))}
-              style={{ width: "100%", accentColor: "#f59e0b" }} />
-          </div>
-
-          {/* Convoy size */}
-          <div>
-            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-              <span style={{ fontSize: 10, color: "#5a7a5a", fontFamily: "monospace" }}>{isMil ? "🚛 VEHICULE CONVOI" : "🚛 VEHICULE FLOTĂ"}</span>
-              <span style={{ fontSize: 12, fontWeight: 800, color: "#a78bfa", fontFamily: "monospace" }}>{variables.convoy_size}</span>
-            </div>
-            <input type="range" min="1" max="12" step="1" value={variables.convoy_size}
-              onChange={e => setVariables(v => ({ ...v, convoy_size: parseInt(e.target.value) }))}
-              style={{ width: "100%", accentColor: "#a78bfa" }} />
-          </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px 16px" }}>
+          <Slider label="VITEZĂ NOMINALĂ" icon="🚛" value={vars.speed} min={20} max={120} step={5} color="#60a5fa" display={`${vars.speed} km/h`} onChange={v => setVar("speed", v)} />
+          <Slider label="ÎNCĂRCĂTURĂ" icon="📦" value={vars.loadTons} min={5} max={100} step={5} color="#f59e0b" display={`${vars.loadTons} tone`} onChange={v => setVar("loadTons", v)} />
+          {isMil && <Slider label="DEFCON" icon="⚠️" value={vars.threatLevel} min={0} max={4} step={1} color={DEFCON[vars.threatLevel].color} display={DEFCON[vars.threatLevel].name.split("—")[1]?.trim()} onChange={v => setVar("threatLevel", v)} />}
+          <Slider label="METEO" icon="🌦️" value={vars.weather} min={0} max={6} step={1} color={vars.weather >= 4 ? "#ef4444" : "#22c55e"} display={WEATHER_DATA[vars.weather].name} onChange={v => setVar("weather", v)} />
+          <Slider label="TEREN" icon="🏔️" value={vars.terrain} min={0} max={5} step={1} color="#8aa878" display={TERRAIN_DATA[vars.terrain].name} onChange={v => setVar("terrain", v)} />
+          <Slider label={isMil ? "VEHICULE CONVOI" : "FLOTĂ EV"} icon="🚛" value={vars.convoySize} min={1} max={15} step={1} color="#a78bfa" display={`${vars.convoySize} vehicule`} onChange={v => setVar("convoySize", v)} />
+          {!isMil && <Slider label="CARBON GRID" icon="🔌" value={vars.gridCarbonIntensity} min={0.05} max={0.8} step={0.05} color="#94a3b8" display={`${(vars.gridCarbonIntensity * 1000).toFixed(0)}g CO₂/kWh`} onChange={v => setVar("gridCarbonIntensity", v)} />}
         </div>
       </div>
 
-      {/* === COMPARISON CHARTS === */}
-      <div style={{ background: isMil ? "#0a0f08" : "#051a10", border: `1px solid ${isMil ? "#2a3a1a" : "#1a3a2a"}`, borderRadius: 12, padding: 20, marginBottom: 16 }}>
-        <div style={{ fontSize: 13, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 16, fontFamily: "monospace", letterSpacing: "0.06em" }}>
-          📊 ANALIZĂ COMPARATIVĂ — TRADIȚIONAL vs GREEN
-        </div>
-        <ComparisonBar icon="🌿" label="Emisii CO₂" traditional={totals.co2T} green={totals.co2G} unit="kg" maxVal={Math.max(totals.co2T, 1)} />
-        <ComparisonBar icon="⛽" label="Combustibil" traditional={totals.fuelT} green={totals.fuelG} unit="L" maxVal={Math.max(totals.fuelT, 1)} />
-        <ComparisonBar icon="📍" label="Distanță" traditional={totals.dist} green={Math.round(totals.dist * 0.9)} unit="km" maxVal={totals.dist} />
-        <ComparisonBar icon="💰" label="Cost Operațional" traditional={Math.round(totals.dist * 1.2)} green={Math.round(totals.dist * (isMil ? 0.7 : 0.4))} unit="€" maxVal={Math.round(totals.dist * 1.2)} />
+      {/* COMPARISON */}
+      <div style={{ background: isMil ? "#0a0e08" : "#041510", border: `1px solid ${isMil ? "#1a2a14" : "#0a3a20"}`, borderRadius: 10, padding: 16, marginBottom: 12 }}>
+        <div style={{ fontSize: 12, fontWeight: 900, color: isMil ? "#8aa878" : "#22c55e", marginBottom: 14, fontFamily: "monospace" }}>📊 TRADIȚIONAL vs GREEN — Datele se actualizează LIVE</div>
+        <Bar icon="🌿" label="Emisii CO₂" trad={totals.co2T} green={totals.co2G} unit="kg" max={Math.max(totals.co2T, 1)} />
+        <Bar icon="⛽" label="Combustibil" trad={totals.fuelT} green={totals.fuelG} unit="L" max={Math.max(totals.fuelT, 1)} />
+        <Bar icon="⏱" label="Timp Transport" trad={totals.timeT} green={totals.timeG} unit="h" max={Math.max(totals.timeT, 0.1)} />
+        <Bar icon="💰" label="Cost Total" trad={totals.costT} green={totals.costG} unit="€" max={Math.max(totals.costT, 1)} />
       </div>
 
-      {/* === AI OPTIMIZER === */}
-      <AIPanel routes={routes} scenario={scenario} variables={variables} />
+      {/* AI ENGINE */}
+      <AIEngine computed={computed} scenario={scenario} vars={vars} totals={totals} />
 
-      {/* === LEGEND === */}
-      <div style={{ marginTop: 16, background: isMil ? "#0f150a88" : "#051a1088", borderRadius: 10, padding: 14, border: `1px solid ${isMil ? "#1a2a1a" : "#0a2a1a"}` }}>
-        <div style={{ fontSize: 10, fontWeight: 800, color: "#3a4a3a", marginBottom: 8, fontFamily: "monospace", letterSpacing: "0.12em", textTransform: "uppercase" }}>
-          Legendă Transport
-        </div>
-        <div style={{ display: "flex", gap: 12, flexWrap: "wrap" }}>
-          {Object.entries(modeColors).filter(([k]) => isMil ? !["ev_truck", "ev_van", "cargo_bike"].includes(k) : !["rail", "truck_hybrid", "truck_tactical", "light_vehicle", "air", "road", "heli"].includes(k))
-            .map(([k, c]) => (
-              <div key={k} style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                <div style={{ width: 10, height: 4, borderRadius: 2, background: c }} />
-                <span style={{ fontSize: 9, color: "#5a7a5a", fontFamily: "monospace" }}>{k.replace(/_/g, " ").toUpperCase()}</span>
-              </div>
-            ))}
-        </div>
-      </div>
-
-      <div style={{ textAlign: "center", marginTop: 20, fontSize: 9, color: "#1a2a1a", fontFamily: "monospace" }}>
-        GREEN LOGISTICS SIMULATOR v2.0 — PROIECT ACADEMIC 2026 — {isMil ? "CLASIFICAT" : "PUBLIC"}
+      {/* FOOTER */}
+      <div style={{ textAlign: "center", marginTop: 16, fontSize: 8, color: "#1a2a14", fontFamily: "monospace" }}>
+        GREEN LOGISTICS SIMULATOR v3.0 — PHYSICS ENGINE — ALL VARIABLES INTERCONNECTED — 2026
       </div>
     </div>
   );
